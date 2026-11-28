@@ -23,15 +23,14 @@ for(const dir of fs.readdirSync(base).filter(name=>fs.existsSync(base+'/'+name+'
   const generatedPath = '../../../generated/'+dir+'/test_L1.json';
   for (const configPath of ['default.json', generatedPath]) {
     test(dir+' startup and host message with '+configPath,async ()=>{
-      const procedural=['Signal-Sorter','Feature-Classifier'].includes(dir);
       const elements=new Map();
-      const imageURLs=[], drawings=[];
+      const imageURLs=[], drawings=new Set();
       const drawing = {
-        clip(){}, clearRect(){},createLinearGradient(){return {addColorStop(){}};},roundRect(){},setTransform(){},save(){},restore(){},strokeRect(){},strokeText(){},rotate(){},scale(){},stroke(){},moveTo(){},lineTo(){},translate(){},ellipse(){},fillText(label){drawings.push(label);},
+        clip(){}, clearRect(){},createLinearGradient(){return {addColorStop(){}};},roundRect(){},setTransform(){},save(){},restore(){},strokeRect(){},strokeText(){},rotate(){},scale(){},stroke(){},moveTo(){},lineTo(){},translate(){},ellipse(){},fillText(label){drawings.add(label);},
         measureText(text){return {width:text.length*5};},
-        beginPath(){}, arc(){drawings.push('circle');}, fill(){},
-        fillRect(){drawings.push(this.fillStyle);},
-        drawImage(image,...bounds){assert.ok(bounds.every(Number.isFinite)); drawings.push('image');}
+        beginPath(){}, arc(){drawings.add('circle');}, fill(){},
+        fillRect(){drawings.add(this.fillStyle);},
+        drawImage(image,...bounds){assert.ok(bounds.every(Number.isFinite)); drawings.add('image');}
       };
       class Image {
         set src(url) {
@@ -79,26 +78,25 @@ for(const dir of fs.readdirSync(base).filter(name=>fs.existsSync(base+'/'+name+'
 
       } else {
         const assets='http://localhost/generated/'+dir+'/assets/';
-        assert.deepEqual(imageURLs,[assets+'first.png',assets+'missing.png',...(procedural?[]:[assets+'scene.png'])]);
-        if(!procedural)assert.ok(drawings.includes('image'));
+        assert.deepEqual(imageURLs,[assets+'first.png',assets+'missing.png']);
       }
 
       receive({source:parent,origin:'https://host.example',data:{type:'LOAD_CONFIG',config}});
       await new Promise(resolve=>setImmediate(resolve));
       const arena=elements.get('arena');arena.width=560;arena.height=144;arena.context=drawing;
-      if(configPath!== 'default.json'&&!procedural){
-        vm.runInContext(`for(const name of ['ground','foreground']){
-          ArcadeEnvironment[name]=()=>{throw Error('Generated background covered by '+name)};
-        }`,context);
-        assert.equal(vm.runInContext('land',context),null);
-        const blits=[];
-        context.recordBlit=(...args)=>blits.push(args);
-        vm.runInContext('const blit=ArcadeEnvironment.blit; ArcadeEnvironment.blit=(ctx,img,...args)=>{if(img===scenery)recordBlit(...args);blit(ctx,img,...args)}',context);
-        frame(performance.now());
-        const [x,y,w,h]=blits[0];
-        assert.ok(x<=0 && y<=0 && x+w>=vm.runInContext('worldWidth',context) && y+h>=vm.runInContext('worldHeight',context));
-      }
-      frame(performance.now());assert.equal(drawing.imageSmoothingEnabled,!procedural);
+      const primitiveCalls=new Set();
+      context.recordPrimitive=name=>primitiveCalls.add(name);
+      vm.runInContext(`for(const name of Object.keys(ProceduralSprites)){
+        const draw=ProceduralSprites[name];ProceduralSprites[name]=(...args)=>{recordPrimitive(name);return draw(...args)};
+      }`,context);
+      frame(performance.now());
+      assert.equal(drawing.imageSmoothingEnabled,false);
+      assert.ok(vm.runInContext('sceneRenderer && deck.width<worldWidth && deck.y>0',context));
+      assert.ok(drawings.has('image')); // The baked panorama and deck were composited.
+      for(const name of ['drawEmitterTower','drawTerminalConsole','drawWorldLabel','drawConduit'])
+        assert.ok(primitiveCalls.has(name),dir+' rendered '+name);
+      const centerSprite=dir==='Signal-Sorter'?'drawSwitchPad':dir==='Feature-Classifier'?'drawScannerPad':'drawControlStation';
+      assert.ok(primitiveCalls.has(centerSprite),dir+' rendered '+centerSprite);
       assert.equal(arena.width,1120);assert.equal(arena.height,490);
       if(dir==='Feature-Classifier' && configPath==='default.json'){
         for(const [width,height,scale] of [[800,450,450/620],[1920,1080,1.25],[390,740,.68]]){
@@ -173,8 +171,8 @@ for(const dir of fs.readdirSync(base).filter(name=>fs.existsSync(base+'/'+name+'
       assert.match(markup,/<\/header><\/section>\s*<section class="console"/);
       for(const id of ['phase','objective','itemId','traits','progress','pips','actions','help'])
         assert.ok(markup.split('<section class="console"')[1].includes('id="'+id+'"'));
-      assert.ok(drawings.includes('SCAN'));
-      for(const prefix of ['01 · ','02 · '])assert.ok(drawings.some(label=>typeof label==='string' && label.startsWith(prefix)));
+      assert.ok(drawings.has('SCAN'));
+      for(const prefix of ['01 · ','02 · '])assert.ok([...drawings].some(label=>typeof label==='string' && label.startsWith(prefix)));
       const initialScore=read('JSON.stringify(view.score)');
       assert.match(instruction(),/Part 1 · 1\/6/);
       if(configPath!== 'default.json'){
@@ -211,7 +209,7 @@ for(const dir of fs.readdirSync(base).filter(name=>fs.existsSync(base+'/'+name+'
       context.longTrait=long;
       read("const originalView=round.view.bind(round); round.view=()=>({...originalView(),traits:[['Anatomy',longTrait]]});render()");
       assert.ok(elements.get('traits').children.some(cell=>cell.children[1].textContent===long));
-      frame(now+=30);assert.ok(!drawings.includes(long));
+      frame(now+=30);assert.ok(!drawings.has(long));
       read('round.view=originalView;render()');
       frame(now+=30);
       if(dir!=='Feature-Classifier'){
@@ -290,16 +288,16 @@ for(const dir of fs.readdirSync(base).filter(name=>fs.existsSync(base+'/'+name+'
         press(' ','Space');tick(16);
         const side=read('flight.side'),hit=read('hits.find(h=>!h.station).x/mapWidth()');
         assert.ok(side?hit>center.x:hit<center.x);
-        assert.ok(drawings.includes(read("flight.name+' ('+flight.confidence+'%)'")));
+        assert.ok(drawings.has(read("flight.name+' ('+flight.confidence+'%)'")));
         assert.equal(read('view.completed'),0);
         tick(20);assert.equal(read('view.completed'),1);
         assert.equal(read('flight.arrived'),true);
-        assert.ok(drawings.includes(read("flight.correct?'#60d99c':'#ff726c'")));
+        assert.ok(drawings.has(read("flight.correct?'#60d99c':'#ff726c'")));
         tick(210);
         assert.equal(elements.get('pips').children.length,4);
         assert.deepEqual(elements.get('pips').children.map(p=>p.className),
           Array.from(read('view.verification'),r=>r.correct?'verified':'missed'));
-        assert.ok(drawings.includes('#ff726c'));
+        assert.ok(drawings.has('#ff726c'));
         assert.match(elements.get('verification').textContent,/FIELD TEST · 4\/4/);
         if(followShortcut){
           assert.ok(read('view.auditAvailable'));

@@ -8,6 +8,8 @@ SCHEMA = json.loads((HERE / "config_schema.json").read_text())
 
 SCHEMA["properties"]["world_physics"] = json.loads((HERE.parents[1] / "world_physics.schema.json").read_text())
 
+SCHEMA["properties"].update(json.loads((HERE.parents[1] / "presentation.schema.json").read_text())["properties"])
+
 def validate(config):
     return [error.message for error in Draft202012Validator(SCHEMA).iter_errors(config)]
 

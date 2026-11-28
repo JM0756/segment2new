@@ -28,55 +28,49 @@ function waveform(ctx,x,y,w,h,band,dirty,time,color){
   }
   ctx.stroke();
 }
+const switchPresses=new WeakMap();
 function drawPipeline(ctx,round,w,h,theme,now,target){
   const {state:s,hop}=round,points=s.points;
   const active=new Set();let node='emit';
   while(s.exits[node]){const dest=round.next(node);active.add(node+'-'+dest);node=dest;}
   const colors=[theme.lowColor,theme.highColor,'#f5baca'];
-  ctx.save();ctx.textAlign='center';ctx.font='bold 11px monospace';
   for(const [from,dests] of Object.entries(s.exits)){
     if(!points[from])continue;
     for(const to of dests){
-      const [x,y]=points[from],[u,v]=points[to],lit=active.has(from+'-'+to);
-      ctx.strokeStyle=lit?colors[0]:'#758993';ctx.lineWidth=lit?3:1;
-      ctx.beginPath();ctx.moveTo(x*w,y*h);ctx.lineTo(u*w,v*h);ctx.stroke();
-      if(lit)for(let k=0;k<4;k++){
-        const t=(now*.0004+k*.25)%1;ctx.fillStyle='#e2fff4';ctx.fillRect((x+(u-x)*t)*w,(y+(v-y)*t)*h,5,2);
-      }
+      const [x,y]=points[from],[u,v]=points[to];
+      ProceduralSprites.drawConduit(ctx,x*w,y*h,u*w,v*h,{accent:colors[0],now,active:active.has(from+'-'+to)});
     }
   }
   const labels={emit:theme.emitterLabel,low:theme.coreALabel,high:theme.coreBLabel,sink:theme.sinkLabel};
+  const occupied=[],badges=[];
   for(const [id,[u,v]] of Object.entries(points)){
     const x=u*w,y=v*h;
-    ctx.fillStyle='#142831';ctx.fillRect(x-16,y-9,32,18);
-    ctx.strokeStyle=target===id?'#fff':colors[Number(id==='high')];ctx.strokeRect(x-16,y-9,32,18);
+    const options={id,accent:id==='sink'?'#ffbd70':colors[Number(id==='high')],now,active:target===id,
+      pressed:s.time-(switchPresses.get(round)?.[id]??-Infinity)<.16,state:s.switches[id]};
+    let half=16,height=14;
     if(id==='emit'){
-      ctx.fillStyle='#a2e4dc';ctx.fillRect(x-3,y-18,6,19);
-      for(let j=0;j<3;j++)ctx.fillRect(x-7+j,y-16+j*4,14-j*2,1);
+      ProceduralSprites.drawEmitterTower(ctx,x,y,options);half=18;height=40;
     }else if(id==='sink'){
-      ctx.fillStyle='#b4cad1';
-      for(let j=0;j<3;j++)ctx.fillRect(x-9+3*j,y-4+j*4,18-6*j,2);
-    }
-    if(id==='low'||id==='high')waveform(ctx,x-13,y,26,5,Number(id==='high'),false,s.time,ctx.strokeStyle);
-    else if(id in s.switches){
-      ctx.fillStyle='#fff';ctx.fillText(id+' '+(['FLT','INV'].includes(id)?(s.switches[id]?'●':'○'):['←','→','↓'][s.switches[id]]),x,y+4);
-    }
-    ctx.fillStyle='#effff9';if(labels[id])ctx.fillText(labels[id],x,y+23,w*.23);
-    if(target===id)ctx.fillText('[E]',x,y-14);
+      ProceduralSprites.drawGroundSink(ctx,x,y,options);half=19;
+    }else if(id==='low'||id==='high'){
+      ProceduralSprites.drawTerminalConsole(ctx,x,y,{...options,band:Number(id==='high')});half=24;height=30;
+    }else if(id==='FLT'||id==='INV')ProceduralSprites.drawFilterNode(ctx,x,y,options);
+    else ProceduralSprites.drawSwitchPad(ctx,x,y,options);
+    const destination={point:{x:u,y:v},action:id in s.switches?'interact':''};
+    occupied.push({x:x-half,y:y-height,width:2*half,height:height+7,destination});
+    const label=labels[id]||id+(['FLT','INV'].includes(id)?(options.state?' ON':' OFF'):'');
+    badges.push({x,y:y+9,label:(target===id?'[E] ':'')+label,destination});
   }
   for(const p of s.pulses){
     const a=points[p.from],b=points[p.to],t=Math.min(1,(s.time-p.depart)/hop);
-    const x=(a[0]+(b[0]-a[0])*t)*w,y=(a[1]+(b[1]-a[1])*t)*h,band=p.inverted?1-p.band:p.band;
-    ctx.strokeStyle=colors[band];ctx.lineWidth=4;ctx.beginPath();ctx.moveTo(x-(b[0]-a[0])*w*.09,y-(b[1]-a[1])*h*.09);ctx.lineTo(x,y);ctx.stroke();
-    ctx.lineWidth=1;ctx.fillStyle='#152a38';ctx.beginPath();ctx.arc(x,y,11,0,Math.PI*2);ctx.fill();ctx.stroke();
-    waveform(ctx,x-8,y,16,4,band,p.dirty,s.time,colors[band]);
+    const dx=(b[0]-a[0])*w,dy=(b[1]-a[1])*h,band=p.inverted?1-p.band:p.band;
+    ProceduralSprites.drawSignalPulse(ctx,a[0]*w+dx*t,a[1]*h+dy*t,{dx,dy,band,dirty:p.dirty,accent:colors[band],now});
   }
   if(s.event&&s.time-s.event.time<1){
-    const [x,y]=points[s.event.to];ctx.fillStyle=s.event.ok?'#74ffc4':'#ff8383';
-    ctx.strokeStyle=ctx.fillStyle;ctx.strokeRect(x*w-19,y*h-12,38,24);
-    ctx.fillText(s.event.text,x*w,y*h-18-(s.time-s.event.time)*10);
+    const [x,y]=points[s.event.to];
+    badges.unshift({x:x*w,y:y*h-47,label:s.event.text});
   }
-  ctx.restore();
+  return {occupied,badges};
 }
 if(typeof module!=='undefined')module.exports={createRound,sorterPresentation};
 
@@ -88,7 +82,11 @@ function pipelineTarget(){
 function pipelineInteract(){
   const target=pipelineTarget();
   if(!target||guideStep>=0||round.state.done)return;
-  if(target.id in round.state.switches)round.toggle(target.id);
+  if(target.id in round.state.switches){
+    round.toggle(target.id);
+    if(!switchPresses.has(round))switchPresses.set(round,{});
+    switchPresses.get(round)[target.id]=round.state.time;
+  }
   else target.active=!target.active;
   chime(440);
 }
@@ -137,11 +135,17 @@ function pipelineFrame(dt,now){
   }
   const target=pipelineTarget();
   if(s.event&&!s.event.ok&&s.time-s.event.time<.3&&!s.done)ctx.translate(Math.sin(now*.1)*2,0);
-  drawPipeline(ctx,round,w,h,t,now,target?.id);
-  for(const o of world.obstacles)ArcadeEnvironment.solid(ctx,o,w,h,accent,style);
-  for(const v of world.hazards)ArcadeHUD.drawVent(ctx,v,w,h,accent,now);
-  ArcadeHUD.drawHandler(ctx,handler.x*w,handler.y*h,handler,handlerStyle,accent,now);
-  if(target&&!target.id){ctx.fillStyle='#fff';ctx.fillText('[E]',target.x*w,target.y*h-18);}
+  for(const v of world.hazards)ProceduralSprites.drawVentGrate(ctx,v,w,h,{accent,now});
+  const {occupied,badges}=drawPipeline(ctx,round,w,h,t,now,target?.id);
+  for(const o of world.obstacles){
+    drawWorldProp(o,o.x*w,o.y*h,now);
+    occupied.push({x:o.x*w-20,y:o.y*h-30,width:40,height:37});
+  }
+  for(const v of world.hazards)occupied.push({x:v.x*w-15,y:v.y*h-6,width:30,height:14,destination:{point:v,action:'interact'}});
+  ProceduralSprites.drawHandlerAvatar(ctx,handler.x*w,handler.y*h,{...handler,style:handlerStyle,accent,now});
+  occupied.push({x:handler.x*w-12,y:handler.y*h-35,width:25,height:40});
+  if(target&&!target.id)badges.unshift({x:target.x*w,y:target.y*h+9,label:'[E] Vent',destination:{point:target,action:'interact'}});
+  drawHardwareBadges(badges,occupied,w,h);
   $('objective').textContent=pipelineHint(target);
   $('progress').textContent=String(s.resolved).padStart(2,'0')+' / '+s.total+' PACKETS RESOLVED';
   $('metric').textContent='SNR '+s.snr+'% · Wave Score '+s.score;

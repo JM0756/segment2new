@@ -16,14 +16,14 @@ if __package__:
     from .tilemap import clear_walking_lanes, curated_tilemap, valid_tilemap
     from .world_physics import default_world, edits_since, geometry_error, merge, patch_world
     from .settings import load_env
-    from .image_client import ImageClient, ImageGenerationError, scenery_items, visual_name
+    from .image_client import ImageClient, ImageGenerationError, scenery_items
     from .llm_client import APIError, GatewayTimeout, LLMClient, UnusableCompletion, parse_config
     from .prompts import UI_KEYS, KNOBS, CLASSIFIER, PROMPT_VERSION, SPRITE_STYLE, build_messages
 else:
     from tilemap import clear_walking_lanes, curated_tilemap, valid_tilemap
     from world_physics import default_world, edits_since, geometry_error, merge, patch_world
     from settings import load_env
-    from image_client import ImageClient, ImageGenerationError, scenery_items, visual_name
+    from image_client import ImageClient, ImageGenerationError, scenery_items
     from llm_client import APIError, GatewayTimeout, LLMClient, UnusableCompletion, parse_config
     from prompts import UI_KEYS, KNOBS, CLASSIFIER, PROMPT_VERSION, SPRITE_STYLE, build_messages
 
@@ -192,19 +192,6 @@ def attach_sprites(config, previous, source, archetype, level, directory, stem, 
                 if slot+"_asset" in sprites:
                     theme[slot+"Sprite"] = sprites[slot+"_asset"]
         env = theme["environment"]
-        if archetype not in CANVAS_GAMES:
-            surface = config.get("world_physics",{}).get("surface",{}).get("type",env["floor_style"])
-            location = environment_name(env["setting_name"])
-            description = (f"16-bit top-down 2D pixel art game arena background of {location}, "
-                           f"{surface} walking surface, perimeter details: {', '.join(map(visual_name,env['props']))}, "
-                           f"palette {env['primary_color']} {env['secondary_color']} {env['accent_color']}, "
-                           "atmospheric lighting, open floor for the live checkpoint, gates and obstacles, vibrant cel-shaded pixel art, "
-                           "no characters, no text")
-            try:
-                theme["backgroundSprite"] = client.generate(description, directory, f"{stem}_L{level}", "backgroundSprite")
-                created.append(directory / theme["backgroundSprite"])
-            except ImageGenerationError as exc:
-                warnings.append(f"Arena image failed; using the procedural environment. {exc}")
         if client.pixel_key and client.provider in ("auto","pixellab"):
             baseline = tier_default(source,level)
             stock = baseline["theme"]["environment"]["props"]
@@ -538,7 +525,6 @@ def unchanged_game(original, response):
             all(response.get(k)==original.get(k) for k in ("environment","titleScreen")))
 
 
-CANVAS_GAMES = {"Feature-Classifier", "Signal-Sorter"}
 # Scene, floor and palette form one visual specification, including for offline tiers.
 SCENES = {
     "alpine_night": ("alpine|mountain|snow|arctic|summit|glacier", "Alpine Summit", "grate", "#101936 #68649a #575982 #233952 #cdebf2"),
@@ -595,7 +581,7 @@ def prompt_title(text):
         return field[1].strip()
     # A quoted subject in a class or terminal list is a label, not a game title.
     for match in re.finditer(QUOTED, text):
-        if not re.search(r"\b(?:classes|class|classify|sort|cores?|terminal[s]?|sink|versus|vs|and)\b[^.!?\n]*$", text[:match.start()], re.I):
+        if not re.search(r"\b(?:classes|class|classify|sort|verdicts|documents|sources|routes|alerts|groups|labels|outcomes|options|cores?|terminal[s]?|sink|versus|vs|and)\b[^.!?\n]*$", text[:match.start()], re.I):
             return match[1].strip()
     return None
 
@@ -636,11 +622,17 @@ def local_title(request, hint, scene, archetype):
         place = re.search(r"(?i)\b(?:set (?:it )?in|takes place in|setting\s*[:=])\s+(?:an? |the )?([^.,;!\n]+)", request)
         if place:
             location = " ".join(place[1].split()[:3]).title()
-    return location + (" Relay" if archetype == "sorter" else " Survey")
+    suffix = {"sorter": "Relay", "classifier": "Survey", "audit": "Evidence Desk", "threshold": "Alert Desk",
+              "retrieval": "Search Desk", "reward": "Workshop", "neighbors": "Vote"}
+    return f"{location} {suffix[archetype]}"
 
 
 def apply_local_prompt(config, request, revision, title_hint):
     theme = config["theme"]
+    patterns = r"(grate|pavers|cobble|planks|tiles|circuit)"
+    surface = r"(?:deck|floor|platform|pattern)"
+    requested_pattern = (re.search(rf"\b{surface}(?:\s+pattern)?\s*(?:[:=]|of|is|with)?\s*{patterns}\b", request, re.I)
+                         or re.search(rf"\b{patterns}\s+{surface}\b", request, re.I))
     requested_scene = scene_from(request)
     title = prompt_title(request)
     if revision and not (title or requested_scene):
@@ -664,6 +656,8 @@ def apply_local_prompt(config, request, revision, title_hint):
         config.pop("titleScreen", None)
         if "world_physics" in config:
             config["world_physics"]["structures"]["entry"]["label"] = location
+    if requested_pattern:
+        config.setdefault("environment", {}).setdefault("platform", {})["pattern"] = requested_pattern[1].lower()
     if themed or not revision or title != revision["theme"]["title"]:
         config.setdefault("titleScreen", {})["catchyTitle"] = title
     if config["archetype"] == "sorter":
@@ -688,16 +682,44 @@ def apply_local_prompt(config, request, revision, title_hint):
         for key in ("coreALabel", "coreBLabel", "sinkLabel", "emitterLabel"):
             if key in theme:
                 theme[key] = short_label(theme[key])
-    else:
+    elif config["archetype"] == "classifier":
         names = prompt_classes(request)
         if names or themed:
             theme["options"] = names or ["Class A", "Class B"]
             for i, name in enumerate(theme["options"]):
                 theme["class"+str(i)] = {"name": name}
             theme["setting"] = f"In {location}, distinguish {theme['options'][0]} from {theme['options'][1]}."
+    else:
+        apply_domain_labels(config, request)
+        if themed:
+            task = re.sub(r"^At [^,.]+,\s*", "", theme["setting"], flags=re.I)
+            theme["setting"] = f"{location} · {task}"
 
 
-def classifier_presentation(config, request, previous):
+def apply_domain_labels(config, request):
+    """Rename display values in template order, retaining answer indices and class IDs."""
+    kind, theme = config["archetype"], config["theme"]
+    markers = {"threshold": "alerts?|classes|outcomes", "audit": "verdicts|decisions",
+               "retrieval": "documents|sources|results", "reward": "routes|strategies", "neighbors": "classes|groups"}
+    prefix = rf"(?i:\b(?:{markers[kind]}|labels|options)\s*(?:are|called|named|include|[:=])\s*)"
+    clause = re.search(prefix + r"([^.;\n]+)", request)
+    labels = []
+    if clause:
+        quoted = re.findall(QUOTED, clause[1])
+        labels = quoted if quoted else re.split(r"\s*(?:,|/|\b(?:and|or|versus|vs)\b)\s*", clause[1], flags=re.I)
+    if len(labels) < 2:
+        labels = prompt_classes(request) or []
+    labels = [short_label(label) for label in labels if label.strip()]
+    if kind == "neighbors":
+        theme["classLabels"].update(dict(zip(theme["classLabels"], labels)))
+    else:
+        for i, label in enumerate(labels[:len(theme["options"])]):
+            # Search results contain the evidence used to rank them after the dash.
+            _, sep, evidence = theme["options"][i].partition(" — ")
+            theme["options"][i] = label + sep + evidence if kind == "retrieval" else label
+
+
+def world_presentation(config, request, previous):
     """Complete partial visual specifications; preserve authored values across tier patches."""
     theme = config.get("theme")
     if not isinstance(theme, dict):
@@ -759,6 +781,8 @@ def classifier_presentation(config, request, previous):
     title = dict(catchyTitle=" ".join(words).upper(), divisionBadge=badge.upper(),
                  tagline=f"Track the {theme.get('featureLabels',{}).get(core,'reliable signal')} and train your classifier to see through the disguise.",
                  fontStyle=font, artStyle=art)
+    if config.get("archetype") != "classifier":
+        title["tagline"] = theme.get("hint") or theme.get("setting") or badge
     if config.get("archetype") == "sorter":
         title["tagline"] = "Route the carriers and ground the interference."
         location = room.get("setting_name") or theme.get("title") or "Signal"
@@ -1037,7 +1061,7 @@ def generate(client, archetype, topic, theme, level, *, previous=None, root=ROOT
             category, error = "json_parse_error", str(exc)
             recoverable = True
         else:
-            if fallback_reason and not previous_config and archetype in CANVAS_GAMES:
+            if fallback_reason and not previous_config:
                 request = instruction or (theme + "\n" + topic).strip()
                 apply_local_prompt(config, request, revision, theme)
             normalize_required_ui(config, exemplar, archetype)
@@ -1089,10 +1113,10 @@ def generate(client, archetype, topic, theme, level, *, previous=None, root=ROOT
                     annotate_classifier_cases(config["mechanics"])
                 except (KeyError, TypeError, AttributeError, IndexError):
                     pass  # The validator reports incomplete structures in the repair prompt.
-            if archetype in ("Feature-Classifier", "Signal-Sorter") and isinstance(config, dict):
+            if isinstance(config, dict):
                 if archetype == "Feature-Classifier" and isinstance(config.get("theme"), dict):
                     compact_classifier_cues(config["theme"])
-                classifier_presentation(config, instruction or f"{topic} {theme}", previous_config)
+                world_presentation(config, instruction or f"{topic} {theme}", previous_config)
             rows = config.pop("tilemap",None) if isinstance(config,dict) else None
             error = validate(source, archetype, config, level)
             if error is None:
@@ -1133,9 +1157,6 @@ def generate(client, archetype, topic, theme, level, *, previous=None, root=ROOT
                         print(f"Warning: {sprite_error}", file=sys.stderr)
                 elif revision or previous_config:
                     retained = (retained_level or revision or previous_config)["theme"]
-                    background = retained.get("backgroundImage") or retained.get("backgroundSprite")
-                    if archetype not in CANVAS_GAMES and (retained_level or revision) and background and retained.get("environment")==config["theme"].get("environment"):
-                        config["theme"]["backgroundSprite"] = background
                     config["theme"].pop("sprites", None)
                     if retained.get("sprites"):
                         config["theme"]["sprites"] = copy.deepcopy(retained["sprites"])
@@ -1145,8 +1166,7 @@ def generate(client, archetype, topic, theme, level, *, previous=None, root=ROOT
                             config["theme"][f"class{i}Sprite"] = asset
                 else:
                     config["theme"].pop("sprites", None)
-                if archetype in CANVAS_GAMES:
-                    discard_missing_art(config, output.parent)
+                discard_missing_art(config, output.parent)
                 for slot, field in (("class0","class0Sprite"), ("class1","class1Sprite"), ("backgroundSprite","backgroundSprite")):
                     if not config["theme"].get(field):
                         providers[slot] = "procedural"

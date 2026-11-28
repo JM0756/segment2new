@@ -16,12 +16,12 @@ const ProceduralWorld = (() => {
     const platform={...env.platform};
     const material=platform.material || room.floor_style;
     platform.pattern=platform.pattern || material?.pattern || materials[material?.name || material] || themes[sceneType][1];
-    if(env.sceneType || env.palette){
-      const colors=palette({...env,sceneType});
-      platform.deckFill ??= colors.horizonSecondary;
-      platform.gridLine ??= colors.horizonPrimary;
-      platform.borderAccent ??= colors.accentGlow;
-    }
+    const colors=palette({...env,sceneType});
+    platform.deckFill ??= (env.sceneType||env.palette?null:room.primary_color||t.palette?.floor) || colors.horizonSecondary;
+    platform.gridLine ??= (env.sceneType||env.palette?null:room.secondary_color||t.palette?.stripe) || colors.horizonPrimary;
+    platform.borderAccent ??= (env.sceneType||env.palette?null:room.accent_color) || colors.accentGlow;
+    platform.bayLeftAccent ??= t.palette?.team0 || '#77d6cc';
+    platform.bayRightAccent ??= t.palette?.team1 || '#f2ab79';
     return {...env, sceneType, platform};
   }
   const round = Math.round;

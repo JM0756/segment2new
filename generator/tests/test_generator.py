@@ -58,9 +58,8 @@ def test_first_pass(tmp_path, game):
     if game == "Signal-Sorter":
         for key in "emitterLabel coreALabel coreBLabel sinkLabel lowLabel highLabel lowColor highColor".split():
             assert saved["theme"].pop(key)
-    if game in ("Feature-Classifier","Signal-Sorter"):
-        assert saved.pop("environment")["platform"]
-        assert saved.pop("titleScreen")["catchyTitle"]
+    assert saved.pop("environment")["platform"]
+    assert saved.pop("titleScreen")["catchyTitle"]
     assert saved == cfg
     assert record["passed"] and record["first_pass_success"]
     assert record["attempts"] == 1
@@ -232,7 +231,7 @@ def test_sprite_cli_pair(tmp_path, monkeypatch, failure, capsys):
     monkeypatch.setattr(cli, "LLMClient", lambda: text)
     ok = {"b64_json": base64.b64encode(PNG).decode()}
     error = HTTPError("http://localhost:3001", 500, "Unavailable", {}, BytesIO(b"provider busy"))
-    responses = [image_response(ok), error, image_response(ok)] if failure else [image_response(ok) for _ in range(4)]
+    responses = [image_response(ok), error if failure else image_response(ok)]
     send = Mock(side_effect=responses)
     monkeypatch.setattr("generator.image_client.urlopen", send)
     log = tmp_path / "runs.jsonl"
@@ -244,11 +243,11 @@ def test_sprite_cli_pair(tmp_path, monkeypatch, failure, capsys):
     directory = tmp_path / "generated/Search-Desk"
     first_path, = directory.glob("*_L1.json")
     theme = json.loads(first_path.read_text())["theme"]
-    assert send.call_count == (3 if failure else 4)
+    assert send.call_count == 2
     assert "class0_prompt" in str(json.loads(text.complete.call_args.args[0][1]["content"])["constraints"])
     if failure:
         assert "class0Sprite" in theme and "class1Sprite" not in theme
-        assert (directory/theme["backgroundSprite"]).is_file()
+        assert "backgroundSprite" not in theme
         assert "provider busy" in capsys.readouterr().err
         for path in [first_path.with_suffix(".meta.json"), log]:
             assert "provider busy" in json.loads(path.read_text())["sprite_error"]
@@ -256,9 +255,7 @@ def test_sprite_cli_pair(tmp_path, monkeypatch, failure, capsys):
         second_path, = directory.glob("*_L2.json")
         second_theme = json.loads(second_path.read_text())["theme"]
         assert theme["sprites"] == second_theme["sprites"]
-        assert theme["backgroundSprite"] != second_theme["backgroundSprite"]
-        assert Image.open(directory/theme["backgroundSprite"]).size == (320, 180)
-        assert theme["environment"]["setting_name"] in json.loads(send.call_args.args[0].data)["prompt"]
+        assert "backgroundSprite" not in theme and "backgroundSprite" not in second_theme
         for slot in ("class0_asset", "class1_asset"):
             assert Image.open(directory / theme["sprites"][slot]).mode == "RGBA"
 
@@ -340,8 +337,9 @@ def test_chat_refine_post_repairs_setting(tmp_path, monkeypatch, recover):
     messages = client.complete.call_args_list[0].args[0]
     assert any("'mechanics' is a required property" in m["content"] for m in messages)
     if recover:
-        assert status == 200 and result["config"] == cfg
-        assert json.loads((tmp_path/result["config_path"][1:]).read_text()) == cfg
+        assert status == 200 and result["config"]["environment"]["sceneType"] == "noir_street"
+        assert {key:result["config"][key] for key in cfg} == cfg
+        assert json.loads((tmp_path/result["config_path"][1:]).read_text()) == result["config"]
     else:
         assert status == 502 and "3 attempts" in result["error"]
         assert client.complete.call_count == 3
@@ -433,7 +431,7 @@ def test_chat_refine_applies_world_edits_to_existing_tiers(tmp_path, monkeypatch
         assert all(world["structures"][side]["style"]=="wooden corral" for side in ("leftTarget","rightTarget"))
         assert cfg["mechanics"] == originals[n]["mechanics"]
         assert cfg["theme"]["title"] == originals[n]["theme"]["title"]
-        assert (path.parent/cfg["theme"]["backgroundSprite"]).read_bytes() == PNG
+        assert "backgroundSprite" not in cfg["theme"] and cfg["environment"]["platform"]
     client.complete.assert_called_once()
 
 
@@ -538,14 +536,14 @@ def test_llm_cannot_supply_unowned_background_path(tmp_path):
     assert "backgroundSprite" not in theme and theme["environment"]["preset"] == "space-station"
 
 
-def test_background_failure_retains_characters_and_procedural_scene(tmp_path, monkeypatch):
+def test_optional_characters_use_procedural_scene(tmp_path, monkeypatch):
     config = default("Alert-Dial")
     config["theme"]["sprites"] = dict(class0_prompt="crew", class1_prompt="android")
     client = Mock(provider_errors=[],providers={})
-    client.generate.side_effect = ["assets/a.png", "assets/b.png", ImageGenerationError("busy")]
+    client.generate.side_effect = ["assets/a.png", "assets/b.png"]
     monkeypatch.setattr(cli, "ImageClient", lambda: client)
     warning = cli.attach_sprites(config, None, ARCADE/"Alert-Dial/source", "Alert-Dial", 1, tmp_path, "test")
-    assert "busy" in warning
+    assert warning is None and client.generate.call_count == 2
     assert config["theme"]["sprites"]["class1_asset"] == "assets/b.png"
     assert config["theme"]["environment"]["floor_style"] == "asphalt"
     assert "backgroundSprite" not in config["theme"]
@@ -570,12 +568,17 @@ def test_generate_class_sprites_for_arena_games(tmp_path, monkeypatch, game):
     text = Mock(model="mock")
     text.complete.return_value = json.dumps(default(game))
     images = Mock(provider_errors=[],providers={})
-    images.generate.side_effect = lambda _, directory, stem, slot: f"assets/{slot}.png"
+    def draw(_, directory, stem, slot):
+        asset = Path("assets") / f"{slot}.png"
+        (directory / asset.parent).mkdir(exist_ok=True)
+        (directory / asset).write_bytes(PNG)
+        return asset.as_posix()
+    images.generate.side_effect = draw
     monkeypatch.setattr(cli, "ImageClient", lambda: images)
     path = generate(text, game, "Activity", "Archive", 1, root=tmp_path, log=tmp_path/"log",
                     generate_sprites=True)
     theme = json.loads(path.read_text())["theme"]
-    assert [call.args[-1] for call in images.generate.call_args_list] == ["class0","class1","backgroundSprite"]
+    assert [call.args[-1] for call in images.generate.call_args_list] == ["class0","class1"]
     for i in range(2):
         assert theme[f"class{i}Sprite"] == theme["sprites"][f"class{i}_asset"] == f"assets/class{i}.png"
         assert theme["options"][i] in images.generate.call_args_list[i].args[0]
@@ -1002,18 +1005,8 @@ def test_generate_post_normalizes_wrapped_replies_before_validation(tmp_path, mo
 
 
 @pytest.mark.parametrize("suffix", [" · reactor-core", " space-station architecture"])
-def test_custom_background_prompt_omits_space_layout_suffixes(tmp_path, monkeypatch, suffix):
-    monkeypatch.setenv("RETRODIFFUSION_API_KEY", "test")
-    send = Mock(side_effect=lambda req, timeout: BytesIO(json.dumps(
-        {"base64_images": [base64.b64encode(PNG).decode()]}).encode()))
-    monkeypatch.setattr("generator.image_client.urlopen", send)
-    game = "Search-Desk"
-    cfg = cli.tier_default(ARCADE/game/"source", 2)
-    cfg["theme"]["environment"]["setting_name"] = "Wildlife reserve" + suffix
-    cli.attach_sprites(cfg, None, ARCADE/game/"source", game, 2, tmp_path, "wildlife")
-    prompt = json.loads(send.call_args.args[0].data)["prompt"]
-    assert "Wildlife reserve" in prompt
-    assert not any(text in prompt for text in ("space-station", "reactor-core", "reactor core"))
+def test_custom_environment_name_omits_space_layout_suffixes(suffix):
+    assert cli.environment_name("Wildlife reserve" + suffix) == "Wildlife reserve"
 
 
 def test_retro_logs_complete_json_error_with_http_status(tmp_path, monkeypatch, caplog):
@@ -1183,7 +1176,7 @@ def test_gateway_retries_empty_or_rate_limited_completion(monkeypatch, status):
 def test_open_scenery_assets_validate_and_reuse_pixellab_cache(tmp_path,monkeypatch):
     source=ARCADE/"Feature-Classifier/source"
     cfg=cli.tier_default(source,2)
-    cli.classifier_presentation(cfg,"Glasshouse",None)
+    cli.world_presentation(cfg,"Glasshouse",None)
     env=cfg["theme"]["environment"]
     env.update(floor_style="cobblestone",props=["brass_valves",{"name":"glowing_mushrooms","primaryColor":"#996633"}])
     cfg["environment"]["platform"].update(material={"name":"luminous_basalt","pattern":"pavers"},groutColor="#223322")
@@ -1287,7 +1280,7 @@ def test_pixellab_disabled_or_depleted_saves_clean_levels(tmp_path, monkeypatch,
         raise HTTPError(request.full_url, 402, "Payment Required", {}, BytesIO(b"no credits"))
     send = Mock(side_effect=depleted)
     monkeypatch.setattr("generator.image_client.urlopen", send)
-    for game in ("Feature-Classifier", "Signal-Sorter"):
+    for game in ARCHETYPES:
         config = default(game)
         config["theme"]["environment"]["props"] = [{"name":"relay", "sprite":"assets/missing.png"}, "crates"]
         client = Mock(model="test")
@@ -1336,4 +1329,47 @@ def test_credit_exhaustion_on_first_prop_keeps_character_images(tmp_path, monkey
     assert all("sprite" not in item for item in cli.scenery_items(level))
     assert level["environment"]["sceneType"] == "conservatory"
     assert "sprite_error" not in json.loads(path.with_suffix(".meta.json").read_text())
+    assert "402" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("game,domain,names", [
+    ("Signal-Sorter", 'Core A: "Frost Core". Core B: "Glacier Core".', ["Frost Core", "Glacier Core"]),
+    ("Feature-Classifier", "Classes: Alpine Fern and Frost Mimic.", ["Alpine Fern", "Frost Mimic"]),
+    ("Alert-Dial", 'Outcomes: "Quiet Ridge" and "Avalanche".', ["Quiet Ridge", "Avalanche"]),
+    ("Claim-Inspector", "Verdicts: Confirmed, Refuted, Unverified.", ["Confirmed", "Refuted", "Unverified"]),
+    ("Search-Desk", "Documents: Field Log, Weather Map, Trail Record, Ridge Memo.", ["Field Log", "Weather Map", "Trail Record", "Ridge Memo"]),
+    ("Reward-Workshop", "Routes: Camp, Traverse, Return.", ["Camp", "Traverse", "Return"]),
+    ("Neighborhood-Vote", "Groups: Climbers and Rangers.", ["Climbers", "Rangers"]),
+])
+def test_empty_gateway_keeps_domain_identity_and_mechanics_without_images(tmp_path, monkeypatch, capsys, game, domain, names):
+    client = Mock(model="FreeLLMAPI")
+    client.complete.side_effect = ["", "  ", ""]
+    monkeypatch.setattr(cli, "sleep", Mock())
+    monkeypatch.setenv("PIXELLAB_API_KEY", "empty-account")
+    send = Mock(side_effect=AssertionError("Default generation contacted an image provider"))
+    monkeypatch.setattr("generator.image_client.urlopen", send)
+    prompt = 'Game title: "Summit Watch". Set it in an alpine station with a circuit deck. ' + domain
+    opts = dict(bundle={}, root=tmp_path, log=tmp_path/"log", raise_on_failure=True)
+    first = generate(client, game, "Training", prompt, 1, **opts)
+    for level, path in enumerate([first, generate(client, game, "Training", prompt, 2, previous=first, **opts)], 1):
+        result = json.loads(path.read_text())
+        theme, env = result["theme"], result["environment"]
+        assert theme["title"] == result["titleScreen"]["catchyTitle"] == "Summit Watch"
+        assert (env["sceneType"], env["platform"]["pattern"]) == ("alpine_night", "circuit")
+        if game == "Signal-Sorter":
+            labels = [theme["coreALabel"], theme["coreBLabel"]]
+        elif game == "Neighborhood-Vote":
+            labels = list(theme["classLabels"].values())
+        else:
+            labels = [value.partition(" — ")[0] for value in theme["options"]]
+        assert labels[:len(names)] == names
+        assert cli.validate(ARCADE/game/"source", game, result, level) is None
+        if game not in ("Feature-Classifier", "Signal-Sorter") and level == 1:
+            stock = default(game)
+            assert result["mechanics"] == stock["mechanics"]
+            assert theme["tutorial"] == stock["theme"]["tutorial"]
+        assert "Space Lab" not in path.read_text() and ".png" not in path.read_text()
+        assert set(json.loads(path.with_suffix(".meta.json").read_text())["asset_providers"].values()) == {"procedural"}
+    assert client.complete.call_count == 3
+    send.assert_not_called()
     assert "402" not in capsys.readouterr().err

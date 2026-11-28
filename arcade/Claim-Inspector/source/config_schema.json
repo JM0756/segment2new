@@ -256,6 +256,12 @@
         "type": "string",
         "pattern": "^[.#?~LRS]{20}$"
       }
+    },
+    "environment": {
+      "$ref": "../../presentation.schema.json#/properties/environment"
+    },
+    "titleScreen": {
+      "$ref": "../../presentation.schema.json#/properties/titleScreen"
     }
   },
   "required": [

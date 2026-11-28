@@ -41,8 +41,10 @@ def build_messages(source, archetype, topic, theme, level, previous, generate_sp
     inputs["constraints"].append("Provide tilemap as 12 strings of 20 tiles each. Use . for floor, # for props, ~ for terrain. "
         "Place one S entry, ? inspection pad and L/R gates at their world_physics coordinates. Connect all four by walking paths. "
         "Keep level 1 open, add obstacles at level 2 and terrain zones at level 3.")
-    if archetype in ("Feature-Classifier", "Signal-Sorter"):
-        inputs["visual_keys"] = {"environment": {"sceneType": "industrial_lab", "palette": {key: "#rrggbb" for key in ("skyTop", "skyBottom", "horizonPrimary", "horizonSecondary", "accentGlow")}, "weather": {}, "particles": {}, "platform": {}}, "titleScreen": {"catchyTitle": "", "divisionBadge": "", "tagline": "", "fontStyle": "", "artStyle": ""}}
+    inputs["presentation_schema"] = json.loads((source.parents[1] / "presentation.schema.json").read_text())
+    inputs["visual_keys"] = {"environment": {"sceneType": "industrial_lab", "palette": {},
+                                               "weather": {}, "particles": {}, "platform": {}},
+                             "titleScreen": {"catchyTitle": "", "divisionBadge": "", "tagline": "", "fontStyle": "", "artStyle": ""}}
     if archetype == "Feature-Classifier":
         inputs["cue_example"] = {"name":"aura", "role":"spurious", "values":["crimson_mist","blue_glow"],
                                  "label":"Aura", "value_labels":{"crimson_mist":"Crimson mist","blue_glow":"Blue glow"}}

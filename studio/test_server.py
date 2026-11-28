@@ -31,7 +31,9 @@ def test_remix_creates_valid_new_revision(tmp_path, monkeypatch):
     monkeypatch.setattr(server, 'catalog', lambda: [dict(game=game,levels={1:url})])
     monkeypatch.setattr(server, 'LLMClient', lambda: client)
     result = server.operation('/api/chat-refine', dict(game=game,path=url,message='Change the title'))
-    assert json.loads((tmp_path / result['config_path'][1:]).read_text()) == cfg
+    level = json.loads((tmp_path / result['config_path'][1:]).read_text())
+    assert level['environment']['platform']['pattern']
+    assert {key:level[key] for key in cfg} == cfg
     assert result['config_path'].startswith('/generated/.tmp/') and set(result['levels'])=={1,2,3}
     assert not (tmp_path/'generated'/game).exists()
     assert local.read_text() == original
