@@ -22,6 +22,8 @@ from generator.metrics import summarize
 @pytest.fixture(autouse=True)
 def isolated_image_provider(monkeypatch,tmp_path):
     monkeypatch.setattr("generator.image_client._exhausted_retro_keys", set())
+    monkeypatch.setattr("generator.image_client._exhausted_pixel_keys", set())
+    monkeypatch.delenv("USE_PIXELLAB", raising=False)
     monkeypatch.setattr("generator.image_client.REPO_ROOT",tmp_path/"test-settings")
     monkeypatch.delenv("ENABLE_ANIMATED_SPRITES", raising=False)
     monkeypatch.setenv("RETRODIFFUSION_API_KEY", "")
@@ -496,6 +498,7 @@ def test_cutout_starts_at_every_border():
 
 @pytest.mark.parametrize("slot", ["class0", "class1", "backgroundSprite"])
 def test_pixflux_routes_native_art(tmp_path, monkeypatch, slot):
+    monkeypatch.setenv("USE_PIXELLAB", "true")
     monkeypatch.setenv("PIXELLAB_API_KEY", "pixel-test")
     monkeypatch.setenv("PIXELLAB_BASE_URL", "https://pixflux.example/v1/")
     monkeypatch.setenv("IMAGE_API_KEY", "separate-gateway-key")
@@ -629,6 +632,7 @@ def test_pixflux_payload_formats_and_timeout(tmp_path,monkeypatch,format):
     if format=="url":
         payload={"url":"https://images.example/scene.png"}
     send=Mock(side_effect=[BytesIO(json.dumps(payload).encode()),BytesIO(PNG)])
+    monkeypatch.setenv("USE_PIXELLAB", "true")
     monkeypatch.setenv("PIXELLAB_API_KEY","test")
     monkeypatch.setattr("generator.image_client.urlopen",send)
     asset=ImageClient().generate("A forest",tmp_path,"tier3","backgroundSprite")
@@ -674,6 +678,7 @@ def animation_frame(color):
 
 @pytest.mark.parametrize("enable_via_env", [True, False])
 def test_animation_sheet_and_static_fallback(tmp_path, monkeypatch, enable_via_env):
+    monkeypatch.setenv("USE_PIXELLAB", "true")
     monkeypatch.setenv("PIXELLAB_API_KEY", "test-key")
     monkeypatch.setenv("ENABLE_ANIMATED_SPRITES", str(enable_via_env).lower())
     text = Mock(model="mock")
@@ -712,6 +717,7 @@ def test_animation_sheet_and_static_fallback(tmp_path, monkeypatch, enable_via_e
 def test_incomplete_animation_keeps_static_reference(tmp_path, monkeypatch):
     path = tmp_path/"class0.png"
     path.write_bytes(PNG)
+    monkeypatch.setenv("USE_PIXELLAB", "true")
     monkeypatch.setenv("PIXELLAB_API_KEY", "test")
     send = Mock(return_value=BytesIO(b'{"images":[]}'))
     monkeypatch.setattr("generator.image_client.urlopen", send)
@@ -727,6 +733,7 @@ def test_incomplete_animation_keeps_static_reference(tmp_path, monkeypatch):
 @pytest.mark.parametrize("field", ["base64_images", "images", "data"])
 def test_retro_first_and_png_dimensions(tmp_path, monkeypatch, slot, size, style, field):
     monkeypatch.setenv("RETRODIFFUSION_API_KEY", "retro-test")
+    monkeypatch.setenv("USE_PIXELLAB", "true")
     monkeypatch.setenv("PIXELLAB_API_KEY", "pixel-test")
     encoded = base64.b64encode(PNG).decode()
     item = {"b64_json":encoded} if field == "data" else encoded
@@ -751,6 +758,7 @@ def test_retro_first_and_png_dimensions(tmp_path, monkeypatch, slot, size, style
 @pytest.mark.parametrize("failure", [402,429,"timeout","malformed"])
 def test_retro_failure_falls_through_to_pixellab(tmp_path, monkeypatch, failure, caplog):
     monkeypatch.setenv("RETRODIFFUSION_API_KEY","retro-test")
+    monkeypatch.setenv("USE_PIXELLAB", "true")
     monkeypatch.setenv("PIXELLAB_API_KEY","pixel-test")
     if isinstance(failure,int):
         failed = HTTPError("retro",failure,"busy",{},BytesIO(b"unavailable"))
@@ -772,6 +780,7 @@ def test_retro_failure_falls_through_to_pixellab(tmp_path, monkeypatch, failure,
 @pytest.mark.parametrize("gateway_fails", [False,True])
 def test_all_assets_follow_waterfall_and_log_sources(tmp_path,monkeypatch,gateway_fails):
     monkeypatch.setenv("RETRODIFFUSION_API_KEY","retro-test")
+    monkeypatch.setenv("USE_PIXELLAB", "true")
     monkeypatch.setenv("PIXELLAB_API_KEY","pixel-test")
     monkeypatch.setenv("IMAGE_API_KEY","image-test")
     def respond(request,timeout):
@@ -785,13 +794,14 @@ def test_all_assets_follow_waterfall_and_log_sources(tmp_path,monkeypatch,gatewa
     text=Mock(model="test")
     text.complete.return_value=json.dumps(default("Feature-Classifier"))
     path=generate(text,"Feature-Classifier","Features","Forest",1,root=tmp_path,log=tmp_path/"log",generate_sprites=True)
-    assert send.call_count==7 and path.is_file()
+    assert send.call_count==4 and path.is_file()
     expected=dict.fromkeys(("class0","class1","backgroundSprite"),"procedural" if gateway_fails else "cloudflare")
+    expected["backgroundSprite"]="procedural"
     for file in (path.with_suffix(".meta.json"),tmp_path/"log"):
         assert json.loads(file.read_text())["asset_providers"]==expected
     theme=json.loads(path.read_text())["theme"]
     assert bool(theme.get("class0Sprite")) is not gateway_fails
-    assert bool(theme.get("backgroundSprite")) is not gateway_fails
+    assert "backgroundSprite" not in theme
 
 
 def test_theme_identity_survives_template_and_missing_final_tier(tmp_path):
@@ -811,6 +821,7 @@ def test_theme_identity_survives_template_and_missing_final_tier(tmp_path):
 
 def test_explicit_cloudflare_skips_paid_providers_and_reuses_character_provenance(tmp_path,monkeypatch):
     monkeypatch.setenv("RETRODIFFUSION_API_KEY","retro")
+    monkeypatch.setenv("USE_PIXELLAB", "true")
     monkeypatch.setenv("PIXELLAB_API_KEY","pixel")
     monkeypatch.setenv("IMAGE_PROVIDER","cloudflare")
     send=Mock(side_effect=lambda *_args,**_kwargs:image_response({"b64_json":base64.b64encode(PNG).decode()}))
@@ -821,14 +832,14 @@ def test_explicit_cloudflare_skips_paid_providers_and_reuses_character_provenanc
     opts=dict(bundle={},root=tmp_path,log=tmp_path/"log",generate_sprites=True,raise_on_failure=True)
     first=generate(*args,1,**opts)
     paths=[first]+[generate(*args,tier,previous=first,**opts) for tier in (2,3)]
-    assert send.call_count==5
+    assert send.call_count==2
     assert all(call.args[0].full_url.endswith("/images/generations") for call in send.call_args_list)
     for path in paths:
         providers=json.loads(path.with_suffix(".meta.json").read_text())["asset_providers"]
-        assert providers==dict.fromkeys(("class0","class1","backgroundSprite"),"cloudflare")
+        assert providers=={"class0":"cloudflare","class1":"cloudflare","backgroundSprite":"procedural"}
     themes=[json.loads(path.read_text())["theme"] for path in paths]
     assert len({theme["class0Sprite"] for theme in themes})==1
-    assert len({theme["backgroundSprite"] for theme in themes})==3
+    assert all("backgroundSprite" not in theme for theme in themes)
 
 
 @pytest.mark.parametrize("status", [402, 400])
@@ -836,6 +847,7 @@ def test_retro_balance_failure_skips_to_pixellab_across_clients(tmp_path, monkey
     from generator import image_client
     (tmp_path/".env").write_text("RETRODIFFUSION_API_KEY=file-key\nIMAGE_PROVIDER=retrodiffusion\n")
     monkeypatch.setattr(image_client, "REPO_ROOT", tmp_path)
+    monkeypatch.setenv("USE_PIXELLAB", "true")
     monkeypatch.setenv("PIXELLAB_API_KEY", "pixel-test")
     calls = []
     def respond(request, timeout):
@@ -995,7 +1007,7 @@ def test_custom_background_prompt_omits_space_layout_suffixes(tmp_path, monkeypa
     send = Mock(side_effect=lambda req, timeout: BytesIO(json.dumps(
         {"base64_images": [base64.b64encode(PNG).decode()]}).encode()))
     monkeypatch.setattr("generator.image_client.urlopen", send)
-    game = "Feature-Classifier"
+    game = "Search-Desk"
     cfg = cli.tier_default(ARCADE/game/"source", 2)
     cfg["theme"]["environment"]["setting_name"] = "Wildlife reserve" + suffix
     cli.attach_sprites(cfg, None, ARCADE/game/"source", game, 2, tmp_path, "wildlife")
@@ -1106,7 +1118,7 @@ def test_classifier_visual_bundle(tmp_path, setting, expected):
         assert env["weather"]["angle"]==-21 and env["platform"]["bayRightAccent"]=="#aa9933"
     client.complete.assert_called_once()
 
-def test_compact_classifier_labels_and_perimeter_backdrop(tmp_path):
+def test_compact_classifier_labels(tmp_path):
     cfg = default("Feature-Classifier")
     cfg["theme"]["trueFeature"] = {"name":"Spore Pulse (stable cue)", "values":["Gear Seam, visible at night","Moss Tag — class marker"]}
     cfg["theme"]["spuriousFeatures"] = [{"name":"Amber Pollen that follows visitors","values":["Gold flecks","Blue motes"]}]
@@ -1115,8 +1127,7 @@ def test_compact_classifier_labels_and_perimeter_backdrop(tmp_path):
     assert theme["trueFeature"]=={"name":"Spore Pulse","values":["Gear Seam","Moss Tag"]}
     assert theme["spuriousFeatures"][0]["name"]=="Amber Pollen"
     assert [theme["featureLabels"][k] for k in ("core","round","spiky","aura")]==["Spore Pulse","Gear Seam","Moss Tag","Amber Pollen"]
-    prompt=cli.classifier_backdrop("Glasshouse",theme["environment"],"Dome Survey")
-    assert all(s in prompt for s in ("Glasshouse","room shell","top, left and right edges","empty lower-middle floor","No central furniture"))
+
 
 
 @pytest.mark.parametrize("bundled", [False, True])
@@ -1182,6 +1193,7 @@ def test_open_scenery_assets_validate_and_reuse_pixellab_cache(tmp_path,monkeypa
     world["structures"]["checkpoint"].update(name="sampling_dais",visualPrompt="Glass sampling dais")
     world["hazards"]=[dict(name="misting_vent",dx=.5,dy=-.5)]
     assert cli.validate(source,"Feature-Classifier",cfg,2) is None
+    monkeypatch.setenv("USE_PIXELLAB", "true")
     monkeypatch.setenv("PIXELLAB_API_KEY","test")
     monkeypatch.setenv("IMAGE_PROVIDER","pixellab")
     scenery=[]
@@ -1213,3 +1225,115 @@ def test_sorter_bundle_preserves_authored_conduit_labels(tmp_path):
         assert config["theme"]["coreBLabel"]=="Tide treble" and config["theme"]["lowColor"]=="#55aaee"
         assert config["environment"]["weather"]["type"]=="bubbles"
         assert config["titleScreen"]["catchyTitle"]=="REEF RELAY"
+
+
+@pytest.mark.parametrize("revision_tier", [None, 2])
+def test_offline_sorter_honors_prompt_and_keeps_identity_across_tiers(tmp_path, monkeypatch, revision_tier):
+    client = Mock(model="FreeLLMAPI")
+    client.complete.side_effect = ["", "  ", ""]
+    monkeypatch.setattr(cli, "sleep", Mock())
+    send = Mock(side_effect=AssertionError("Unexpected image request"))
+    monkeypatch.setattr("generator.image_client.urlopen", send)
+    prompt = ('Create a game titled “Frequency Junction” at a snowy mountain relay. '
+              'Route low signals to Alpha Core, high to Beta Core and interference to Static Ground Sink.')
+    game = "Signal-Sorter"
+    opts = dict(bundle={}, root=tmp_path, log=tmp_path/"log", raise_on_failure=True)
+    level = revision_tier or 1
+    revision = cli.tier_default(ARCADE/game/"source", level) if revision_tier else None
+    setting = revision["theme"]["title"] if revision else prompt
+    path = generate(client, game, "Signal routing", setting, level, revision=revision,
+                    instruction=prompt if revision else None, **opts)
+    for output in [path, generate(client, game, "Signal routing", setting, 3, previous=path, **opts)]:
+        config = json.loads(output.read_text())
+        theme, env = config["theme"], config["environment"]
+        assert theme["title"] == config["titleScreen"]["catchyTitle"] == "Frequency Junction"
+        assert (env["sceneType"], env["platform"]["pattern"]) == ("alpine_night", "grate")
+        assert set(env["palette"]) == {"skyTop", "skyBottom", "horizonPrimary", "horizonSecondary", "accentGlow"}
+        assert [theme[key] for key in ("coreALabel", "coreBLabel", "sinkLabel")] == ["Alpha Core", "Beta Core", "Static Ground Sink"]
+        assert "Dockside Sample Intake" not in json.dumps(config) and "Space Lab" not in json.dumps(config)
+        if revision and output == path:
+            assert config["mechanics"] == revision["mechanics"]
+    assert client.complete.call_count == 3
+    send.assert_not_called()
+
+
+@pytest.mark.parametrize("setting,scene,pattern", [
+    ("a botanical glasshouse", "conservatory", "pavers"),
+    ("a noir detective bureau", "noir_street", "cobble"),
+    ("an abyssal ocean station", "abyssal_reef", "tiles"),
+    ("an orbital station", "space_observatory", "grate"),
+    ("a custom workshop", "industrial_lab", "tiles"),
+])
+def test_offline_classifier_preserves_class_names(tmp_path, monkeypatch, setting, scene, pattern):
+    monkeypatch.setattr(cli, "sleep", Mock())
+    client = Mock(model="FreeLLMAPI")
+    client.complete.side_effect = [""] * 3
+    prompt = f'Game title: Verdant Vault. Set it in {setting}. Classify Luminous Fern and Clockwork Mimic.'
+    path = generate(client, "Feature-Classifier", "Visual cues", prompt, 1, root=tmp_path, log=tmp_path/"log")
+    config = json.loads(path.read_text())
+    theme, env = config["theme"], config["environment"]
+    assert theme["title"] == "Verdant Vault"
+    assert theme["options"] == [theme["class0"]["name"], theme["class1"]["name"]] == ["Luminous Fern", "Clockwork Mimic"]
+    assert (env["sceneType"], env["platform"]["pattern"]) == (scene, pattern)
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_pixellab_disabled_or_depleted_saves_clean_levels(tmp_path, monkeypatch, enabled, capsys, caplog):
+    monkeypatch.setenv("PIXELLAB_API_KEY", "depleted")
+    monkeypatch.setenv("IMAGE_PROVIDER", "pixellab")
+    if enabled:
+        monkeypatch.setenv("USE_PIXELLAB", "true")
+    def depleted(request, timeout):
+        raise HTTPError(request.full_url, 402, "Payment Required", {}, BytesIO(b"no credits"))
+    send = Mock(side_effect=depleted)
+    monkeypatch.setattr("generator.image_client.urlopen", send)
+    for game in ("Feature-Classifier", "Signal-Sorter"):
+        config = default(game)
+        config["theme"]["environment"]["props"] = [{"name":"relay", "sprite":"assets/missing.png"}, "crates"]
+        client = Mock(model="test")
+        client.complete.return_value = json.dumps(config)
+        path = generate(client, game, "Activity", "Alpine relay", 1, generate_sprites=True,
+                        root=tmp_path, log=tmp_path/"log", raise_on_failure=True)
+        level = json.loads(path.read_text())
+        assert level["environment"]["sceneType"] == "alpine_night"
+        assert ".png" not in path.read_text()
+        meta = json.loads(path.with_suffix(".meta.json").read_text())
+        assert set(meta["asset_providers"].values()) == {"procedural"} and "sprite_error" not in meta
+    assert send.call_count == int(enabled)
+    logs = capsys.readouterr()
+    assert "402" not in logs.err + caplog.text
+
+
+def test_local_names_support_explicit_fields_and_concise_custom_titles():
+    config = default("Signal-Sorter")
+    cli.apply_local_prompt(config, 'Set it in a clockwork pottery studio. Core A: "Bass Junction". '
+                           'Core B: "Extremely Long Resonance Terminal". Sink: "Drain".', None, "")
+    theme = config["theme"]
+    assert theme["title"] == "Clockwork Pottery Studio Relay"
+    assert [theme[k] for k in ("coreALabel","coreBLabel","sinkLabel")] == ["Bass Junction","Extremely Long","Drain"]
+    assert cli.prompt_classes("Class 1: Luminous Fern. Class 2: Clockwork Mimic.") == ["Luminous Fern","Clockwork Mimic"]
+
+
+def test_credit_exhaustion_on_first_prop_keeps_character_images(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("USE_PIXELLAB", "true")
+    monkeypatch.setenv("IMAGE_PROVIDER", "pixellab")
+    monkeypatch.setenv("PIXELLAB_API_KEY", "prop-budget")
+    def respond(request, timeout):
+        if "isometric pixel art" in json.loads(request.data)["description"]:
+            raise HTTPError(request.full_url, 402, "Payment Required", {}, BytesIO())
+        return image_response({"base64":base64.b64encode(PNG).decode()})
+    send = Mock(side_effect=respond)
+    monkeypatch.setattr("generator.image_client.urlopen", send)
+    cfg = default("Feature-Classifier")
+    cfg["theme"]["environment"]["props"] = ["fern canopy", "bronze taps"]
+    text = Mock(model="test")
+    text.complete.return_value = json.dumps(cfg)
+    path = generate(text, "Feature-Classifier", "Classification", "Glasshouse", 1,
+                    generate_sprites=True, root=tmp_path, log=tmp_path/"log", raise_on_failure=True)
+    level = json.loads(path.read_text())
+    assert send.call_count == 3
+    assert all((path.parent/level["theme"][key]).is_file() for key in ("class0Sprite","class1Sprite"))
+    assert all("sprite" not in item for item in cli.scenery_items(level))
+    assert level["environment"]["sceneType"] == "conservatory"
+    assert "sprite_error" not in json.loads(path.with_suffix(".meta.json").read_text())
+    assert "402" not in capsys.readouterr().err

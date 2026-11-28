@@ -1,5 +1,7 @@
 const buildWave=typeof module==='undefined'?conduitWave:require('./game_logic').conduitWave;
+const sceneWorld = typeof module === 'undefined' ? ProceduralWorld : require('../../procedural_world');
 function sorterPresentation(data){
+  const env=sceneWorld.environment(data);
   const t=data.theme,room=t.environment||{},name=room.setting_name||t.title;
   const reef=/reef|ocean|abyss/i.test(name),forest=/garden|forest|orchard/i.test(name);
   const palette=t.palette||{};
@@ -9,9 +11,9 @@ function sorterPresentation(data){
     tagline:'Route the carriers. Ground the interference.',fontStyle:'cyber_mono',
     artStyle:reef?'abyssal_neon':forest?'botanical_parchment':'industrial_steel',...data.titleScreen},
     environment:{weather:{type:reef?'bubbles':'dust',intensity:.3,tint:t.accent},particles:{type:'stars',density:.2,tint:'#aacedd'},
-      ...data.environment,platform:{material:forest?'wood_deck':'steel_grating',borderStyle:'bolted_frame',
+      ...env,platform:{material:forest?'wood_deck':'steel_grating',borderStyle:'bolted_frame',
         deckFill:room.primary_color||'#203943',gridLine:room.secondary_color||'#45616c',borderAccent:room.accent_color||'#94cabe',
-        sceneryLayout:'compact',...data.environment?.platform}}};
+        sceneryLayout:'compact',...env.platform}}};
 }
 function createRound(config,stage=1){
   return buildWave(Math.max(1,stage),config.mechanics.samples,config.mechanics.pace);

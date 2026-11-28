@@ -16,14 +16,14 @@ if __package__:
     from .tilemap import clear_walking_lanes, curated_tilemap, valid_tilemap
     from .world_physics import default_world, edits_since, geometry_error, merge, patch_world
     from .settings import load_env
-    from .image_client import ImageClient, ImageGenerationError, classifier_backdrop, scenery_items, visual_name
+    from .image_client import ImageClient, ImageGenerationError, scenery_items, visual_name
     from .llm_client import APIError, GatewayTimeout, LLMClient, UnusableCompletion, parse_config
     from .prompts import UI_KEYS, KNOBS, CLASSIFIER, PROMPT_VERSION, SPRITE_STYLE, build_messages
 else:
     from tilemap import clear_walking_lanes, curated_tilemap, valid_tilemap
     from world_physics import default_world, edits_since, geometry_error, merge, patch_world
     from settings import load_env
-    from image_client import ImageClient, ImageGenerationError, classifier_backdrop, scenery_items, visual_name
+    from image_client import ImageClient, ImageGenerationError, scenery_items, visual_name
     from llm_client import APIError, GatewayTimeout, LLMClient, UnusableCompletion, parse_config
     from prompts import UI_KEYS, KNOBS, CLASSIFIER, PROMPT_VERSION, SPRITE_STYLE, build_messages
 
@@ -164,6 +164,8 @@ def attach_sprites(config, previous, source, archetype, level, directory, stem, 
                 if prompt in previous_sprites:
                     sprites[prompt] = previous_sprites[prompt]
                 continue
+            if client.provider == "pixellab" and not client.pixel_key:
+                continue
             prompts[prompt] = character_prompt(config, int(slot[-1]), prompts.get(prompt, ""))
             print(f"Generating Level {level} sprite {slot}", flush=True)
             sprites[prompt] = prompts[prompt]
@@ -171,6 +173,8 @@ def attach_sprites(config, previous, source, archetype, level, directory, stem, 
             try:
                 sprites[asset] = client.generate(prompts[prompt], directory, art_stem, slot)
             except ImageGenerationError as exc:
+                if client.provider == "pixellab" and not client.pixel_key:
+                    continue
                 warnings.append(f"{slot} image failed. Using a procedural character. {exc}")
                 continue
             created.append(directory / sprites[asset])
@@ -180,27 +184,27 @@ def attach_sprites(config, previous, source, archetype, level, directory, stem, 
                     client.providers[slot+"Animation"] = "pixellab"
                     created.append(directory / sprites[asset])
                 except ImageGenerationError as exc:
-                    warnings.append(f"{slot} animation unavailable. Using static sprite. {exc}")
+                    if exc.status != 402:
+                        warnings.append(f"{slot} animation unavailable. Using static sprite. {exc}")
         if any(slot+"_asset" in sprites for slot in ("class0", "class1")):
             theme["sprites"] = sprites
             for slot in ("class0", "class1"):
                 if slot+"_asset" in sprites:
                     theme[slot+"Sprite"] = sprites[slot+"_asset"]
         env = theme["environment"]
-        surface = config.get("world_physics",{}).get("surface",{}).get("type",env["floor_style"])
-        location = environment_name(env["setting_name"])
-        description = (f"16-bit top-down 2D pixel art game arena background of {location}, "
-                       f"{surface} walking surface, perimeter details: {', '.join(map(visual_name,env['props']))}, "
-                       f"palette {env['primary_color']} {env['secondary_color']} {env['accent_color']}, "
-                       "atmospheric lighting, open floor for the live checkpoint, gates and obstacles, vibrant cel-shaded pixel art, "
-                       "no characters, no text")
-        if archetype == "Feature-Classifier":
-            description = classifier_backdrop(location, env, config.get("titleScreen", {}).get("catchyTitle", theme["title"]))
-        try:
-            theme["backgroundSprite"] = client.generate(description, directory, f"{stem}_L{level}", "backgroundSprite")
-            created.append(directory / theme["backgroundSprite"])
-        except ImageGenerationError as exc:
-            warnings.append(f"Arena image failed; using the procedural environment. {exc}")
+        if archetype not in CANVAS_GAMES:
+            surface = config.get("world_physics",{}).get("surface",{}).get("type",env["floor_style"])
+            location = environment_name(env["setting_name"])
+            description = (f"16-bit top-down 2D pixel art game arena background of {location}, "
+                           f"{surface} walking surface, perimeter details: {', '.join(map(visual_name,env['props']))}, "
+                           f"palette {env['primary_color']} {env['secondary_color']} {env['accent_color']}, "
+                           "atmospheric lighting, open floor for the live checkpoint, gates and obstacles, vibrant cel-shaded pixel art, "
+                           "no characters, no text")
+            try:
+                theme["backgroundSprite"] = client.generate(description, directory, f"{stem}_L{level}", "backgroundSprite")
+                created.append(directory / theme["backgroundSprite"])
+            except ImageGenerationError as exc:
+                warnings.append(f"Arena image failed; using the procedural environment. {exc}")
         if client.pixel_key and client.provider in ("auto","pixellab"):
             baseline = tier_default(source,level)
             stock = baseline["theme"]["environment"]["props"]
@@ -217,13 +221,14 @@ def attach_sprites(config, previous, source, archetype, level, directory, stem, 
                     node.setdefault("name",descriptor)
                 if node.get("visualPrompt") and not node.get("name"):
                     node["name"] = descriptor or node.get("id","station")
-                if node.get("name"):
+                if node.get("name") and client.pixel_key:
                     try:
                         node.pop("sprite", None)
                         palette = {"primaryColor": env["primary_color"], "accentColor": env["accent_color"]}
                         node["sprite"] = client.scenery(directory, theme["title"], {**palette, **node})
                     except (ImageGenerationError,OSError) as exc:
-                        warnings.append(f"{node['name']} scenery unavailable: {exc}")
+                        if getattr(exc, "status", None) != 402:
+                            warnings.append(f"{node['name']} scenery unavailable: {exc}")
         error = validate(source, archetype, config, level)
         if error:
             raise ImageGenerationError(error)
@@ -533,6 +538,165 @@ def unchanged_game(original, response):
             all(response.get(k)==original.get(k) for k in ("environment","titleScreen")))
 
 
+CANVAS_GAMES = {"Feature-Classifier", "Signal-Sorter"}
+# Scene, floor and palette form one visual specification, including for offline tiers.
+SCENES = {
+    "alpine_night": ("alpine|mountain|snow|arctic|summit|glacier", "Alpine Summit", "grate", "#101936 #68649a #575982 #233952 #cdebf2"),
+    "conservatory": ("conservatory|glasshouse|fern|botanic|forest|garden|orchard|woodland", "Glasshouse", "pavers", "#68a3a3 #fce3a5 #639877 #254f49 #ffe9a5"),
+    "noir_street": ("noir|detective|precinct|speakeasy|1920", "Midnight Precinct", "cobble", "#201f39 #936b76 #514256 #292c40 #ffcc80"),
+    "abyssal_reef": ("reef|ocean|abyss|underwater|marine|jellyfish", "Abyssal Reef", "tiles", "#277281 #0a203f #275666 #153749 #84e7d1"),
+    "space_observatory": ("space|orbital|airlock|observatory", "Orbital Observatory", "grate", "#111733 #40365d #52476e #24283e #9be4e0"),
+    "industrial_lab": ("industrial|laboratory|facility", "Industrial Lab", "tiles", "#293540 #677e82 #465861 #293941 #b3ecd9"),
+}
+
+
+def discard_missing_art(config, directory):
+    def available(asset):
+        return isinstance(asset, str) and re.fullmatch(r"assets/[\w-]+\.png", asset) and (directory / asset).is_file()
+
+    for item in scenery_items(config):
+        for spec in (item, item.get("kind"), item.get("style")):
+            if isinstance(spec, dict) and "sprite" in spec and not available(spec["sprite"]):
+                spec.pop("sprite")
+    theme = config["theme"]
+    sprites = theme.get("sprites", {})
+    for i in (0, 1):
+        for fields, key in ((theme, f"class{i}Sprite"), (sprites, f"class{i}_asset")):
+            if key in fields and not available(fields[key]):
+                fields.pop(key)
+    if not any(key.endswith("_asset") for key in sprites):
+        theme.pop("sprites", None)
+
+
+def scene_from(text):
+    setting = re.search(r"(?i)\b(?:set (?:it )?in|setting\s*[:=])\s*([^.!?;\n]+)", text)
+    clues = setting[1] if setting else text
+    matches = [(match.start(), key) for key, spec in SCENES.items()
+               if (match := re.search(spec[0], clues, re.I))]
+    return min(matches)[1] if matches else ("industrial_lab" if setting else None)
+
+
+def scene_palette(scene):
+    return dict(zip(("skyTop", "skyBottom", "horizonPrimary", "horizonSecondary", "accentGlow"),
+                    SCENES[scene][3].split()))
+
+
+QUOTED = r"""["“‘']([^"”’'\n]{1,90})["”’']"""
+NAME = r"[A-Z][\w’-]*(?:[ \t]+[A-Z][\w’-]*){0,4}"
+
+
+def prompt_title(text):
+    marker = r"(?i:\b(?:game\s+title|title[d]?|(?:game|sorter|classifier|it)\s+(?:called|named)|rename(?:\s+(?:it|the game))?\s+to)\s*(?:is\s+|to\s+|[:=]\s*)?)"
+    explicit = re.search(marker + QUOTED, text) or re.search(marker + "(" + NAME + ")", text)
+    if explicit:
+        return explicit[1].strip()
+    field = re.search(r"(?im)^\s*(?:game\s+)?title\s*[:=]\s*([^.;,\n]+)", text)
+    if field:
+        return field[1].strip()
+    # A quoted subject in a class or terminal list is a label, not a game title.
+    for match in re.finditer(QUOTED, text):
+        if not re.search(r"\b(?:classes|class|classify|sort|cores?|terminal[s]?|sink|versus|vs|and)\b[^.!?\n]*$", text[:match.start()], re.I):
+            return match[1].strip()
+    return None
+
+
+def short_label(text):
+    label = " ".join(text.split())
+    if len(label) <= 22:
+        return label
+    return label[:23].rsplit(" ", 1)[0][:22]
+
+
+def prompt_classes(text):
+    label = "(" + NAME + ")"
+    separator = r"\s*(?i:versus|vs\.?|and|from|or|/|,)\s*"
+    prefix = r"(?i:\b(?:classes|classify|distinguish|classifying|sorting|sort)\s*(?:are|between)?\s*[:=]?\s*)"
+    pair = (re.search(prefix + QUOTED + separator + QUOTED, text)
+            or re.search(prefix + label + separator + label, text)
+            or re.search(QUOTED + separator + QUOTED, text)
+            or re.search(label + r"\s+(?i:versus|vs\.?)\s+" + label, text))
+    if pair:
+        return [short_label(value) for value in pair.groups()]
+    slots = ("1", "2") if re.search(r"(?i)\bclass\s*2\s*[:=]", text) else ("(?:0|a)", "(?:1|b)")
+    names = [named_field(text, r"class\s*" + slot) for slot in slots]
+    return names if all(names) else None
+
+
+def named_field(text, field):
+    marker = r"(?i:\b(?:" + field + r")\s*[:=]\s*)"
+    match = re.search(marker + QUOTED, text) or re.search(marker + "(" + NAME + ")", text)
+    return short_label(match[1]) if match else None
+
+
+def local_title(request, hint, scene, archetype):
+    if hint and len(hint.split()) <= 4:
+        return " ".join(hint.split())
+    location = SCENES[scene][1]
+    if scene == "industrial_lab":
+        place = re.search(r"(?i)\b(?:set (?:it )?in|takes place in|setting\s*[:=])\s+(?:an? |the )?([^.,;!\n]+)", request)
+        if place:
+            location = " ".join(place[1].split()[:3]).title()
+    return location + (" Relay" if archetype == "sorter" else " Survey")
+
+
+def apply_local_prompt(config, request, revision, title_hint):
+    theme = config["theme"]
+    requested_scene = scene_from(request)
+    title = prompt_title(request)
+    if revision and not (title or requested_scene):
+        title = theme["title"]
+    scene = requested_scene or config.get("environment", {}).get("sceneType") or "industrial_lab"
+    if scene not in SCENES:
+        scene = "industrial_lab"
+    location = SCENES[scene][1]
+    if not title:
+        title = local_title(request, "" if revision else title_hint, scene, config["archetype"])
+    theme["title"] = title
+    themed = not revision or bool(requested_scene)
+    if themed:
+        colors = scene_palette(scene)
+        room = theme["environment"]
+        room.pop("preset", None)
+        room.update(setting_name=location, floor_style=SCENES[scene][2], primary_color=colors["horizonSecondary"],
+                    secondary_color=colors["horizonPrimary"], accent_color=colors["accentGlow"])
+        theme["accent"] = colors["accentGlow"]
+        config["environment"] = {"sceneType": scene}
+        config.pop("titleScreen", None)
+        if "world_physics" in config:
+            config["world_physics"]["structures"]["entry"]["label"] = location
+    if themed or not revision or title != revision["theme"]["title"]:
+        config.setdefault("titleScreen", {})["catchyTitle"] = title
+    if config["archetype"] == "sorter":
+        cores = re.findall(r"\b(" + NAME + r"\s+[Cc]ore)\b", request)
+        sinks = re.findall(r"\b(" + NAME + r"\s+[Ss]ink)\b", request)
+        terminals = re.search(r"(?i:\b(?:cores|terminals)\s*[:=]?\s*)" + QUOTED + r"\s*(?:,|and|/)\s*" + QUOTED, request)
+        if terminals:
+            cores = list(terminals.groups())
+        if themed:
+            theme.update(setting=f"Route the carrier stream through {location}.", emitterLabel=f"{location} Emitter",
+                         coreALabel="Alpha Core", coreBLabel="Beta Core", sinkLabel="Static Ground")
+        for key, name in zip(("coreALabel", "coreBLabel"), dict.fromkeys(cores)):
+            theme[key] = name
+        if sinks:
+            theme["sinkLabel"] = sinks[0]
+        fields = {"coreALabel": r"(?:core|terminal)\s*a|left terminal",
+                  "coreBLabel": r"(?:core|terminal)\s*b|right terminal",
+                  "sinkLabel": "sink", "emitterLabel": "emitter"}
+        for key, field in fields.items():
+            if name := named_field(request, field):
+                theme[key] = name
+        for key in ("coreALabel", "coreBLabel", "sinkLabel", "emitterLabel"):
+            if key in theme:
+                theme[key] = short_label(theme[key])
+    else:
+        names = prompt_classes(request)
+        if names or themed:
+            theme["options"] = names or ["Class A", "Class B"]
+            for i, name in enumerate(theme["options"]):
+                theme["class"+str(i)] = {"name": name}
+            theme["setting"] = f"In {location}, distinguish {theme['options'][0]} from {theme['options'][1]}."
+
+
 def classifier_presentation(config, request, previous):
     """Complete partial visual specifications; preserve authored values across tier patches."""
     theme = config.get("theme")
@@ -541,18 +705,24 @@ def classifier_presentation(config, request, previous):
     room = theme.get("environment", {})
     if not isinstance(room, dict):
         return
-    profiles = [
-        ("reef|ocean|underwater|marine|jellyfish", "bubbles spores steel_grating neon_bevel panoramic cyber_mono abyssal_neon", "Marine Survey"),
-        ("noir|detective|precinct|1920", "rain sun_rays noir_concrete brass_trim balanced noir_serif noir_brass", "Investigations Bureau"),
-        ("alpine|snow|summit|arctic|mountain", "snow clouds stone_slate stone_curb panoramic field_stencil alpine_console", "Summit Survey"),
-        ("forest|garden|botanic|orchard|woodland", "dust spores wood_deck wood_trim balanced storybook_bold botanical_parchment", "Field Research"),
-        ("forge|volcan|foundry|lava", "embers wind_streaks cobblestone iron_railing compact field_stencil industrial_steel", "Materials Division"),
-        ("lab|clinic", "none neon_glints lab_tile neon_bevel compact cyber_mono industrial_steel", "Research Division"),
-    ]
+    authored = config.get("environment")
+    authored = authored if isinstance(authored, dict) else {}
+    prior = (previous or {}).get("environment", {})
     description = f"{theme.get('title','')} {room.get('setting_name','')} {theme.get('setting','')}"
-    profile, badge = next(((style, tag) for text in (request, description)
-                           for pattern, style, tag in profiles if re.search(pattern, text, re.I)),
-                          ("dust stars steel_grating bolted_frame balanced pixel_arcade industrial_steel", "Survey Division"))
+    scene = authored.get("sceneType") or prior.get("sceneType") or scene_from(request) or scene_from(description) or "industrial_lab"
+    # Invalid model fields go through schema validation and the normal repair loop.
+    selected = scene if isinstance(scene, str) and scene in SCENES else "industrial_lab"
+    profiles = {
+        "abyssal_reef": ("bubbles spores steel_grating neon_bevel panoramic cyber_mono abyssal_neon", "Marine Survey"),
+        "noir_street": ("rain sun_rays noir_concrete brass_trim balanced noir_serif noir_brass", "Investigations Bureau"),
+        "alpine_night": ("snow clouds stone_slate stone_curb panoramic field_stencil alpine_console", "Summit Survey"),
+        "conservatory": ("dust spores wood_deck wood_trim balanced storybook_bold botanical_parchment", "Field Research"),
+        "space_observatory": ("dust stars steel_grating bolted_frame balanced pixel_arcade industrial_steel", "Survey Division"),
+        "industrial_lab": ("none neon_glints lab_tile neon_bevel compact cyber_mono industrial_steel", "Research Division"),
+    }
+    profile, badge = profiles[selected]
+    if selected == "industrial_lab" and re.search("forge|volcan|foundry|lava", request, re.I):
+        profile, badge = "embers wind_streaks cobblestone iron_railing compact field_stencil industrial_steel", "Materials Division"
     weather, particles, material, trim, layout, font, art = profile.split()
     palette = theme.get("palette") or {}
     if not isinstance(palette,dict) or not isinstance(theme.get("featureLabels",{}),dict) or not isinstance(config.get("mechanics",{}),dict):
@@ -564,6 +734,21 @@ def classifier_presentation(config, request, previous):
                                      deckFill=room.get("primary_color", "#27383d"), gridLine=room.get("secondary_color", "#405357"),
                                      borderAccent=accent, bayLeftAccent=palette.get("team0", "#77d6cc"),
                                      bayRightAccent=palette.get("team1", "#f2ab79")))
+    environment.update(sceneType=selected, palette=scene_palette(selected))
+    environment["platform"]["pattern"] = SCENES[selected][2]
+    platform = authored.get("platform", {})
+    if isinstance(platform, dict):
+        material = platform.get("material", room.get("floor_style"))
+        if isinstance(material, dict):
+            material = material.get("pattern") or material.get("name")
+        aliases = {"steel_grating":"grate", "stone_slate":"pavers", "cobblestone":"cobble", "wood_deck":"planks",
+                   "lab_tile":"tiles", "noir_concrete":"cobble"}
+        if isinstance(material, str):
+            pattern = aliases.get(material, material)
+            if pattern in ("grate", "pavers", "cobble", "planks", "tiles", "circuit", "organic", "bricks"):
+                environment["platform"]["pattern"] = pattern
+                if "material" in platform:
+                    platform.setdefault("pattern", pattern)
     words = re.findall(r"[\w’-]+", str(theme.get("title") or badge))[:4]
     if not words:
         words = badge.split()
@@ -614,6 +799,9 @@ def tier_base(source, level, previous, used_layouts):
     room = theme["environment"]
     rooms = [tier_default(source, n)["theme"]["environment"] for n in (1, 2, 3)]
     room = next(env for env in [room, *rooms] if env["layout"] not in used_layouts)
+    if previous.get("environment", {}).get("sceneType"):
+        room = dict(room, **{k: prior["environment"][k] for k in
+                    ("floor_style", "primary_color", "secondary_color", "accent_color", "props")})
     origin = prior["environment"]["layout"]
     for family in (("forest-edge", "misty-hollow", "ancient-ruins"),
                    ("space-station", "reactor-core", "observation-deck")):
@@ -849,6 +1037,9 @@ def generate(client, archetype, topic, theme, level, *, previous=None, root=ROOT
             category, error = "json_parse_error", str(exc)
             recoverable = True
         else:
+            if fallback_reason and not previous_config and archetype in CANVAS_GAMES:
+                request = instruction or (theme + "\n" + topic).strip()
+                apply_local_prompt(config, request, revision, theme)
             normalize_required_ui(config, exemplar, archetype)
             retained_level = None
             if (bundle or {}).get("_physics_revision"):
@@ -943,7 +1134,7 @@ def generate(client, archetype, topic, theme, level, *, previous=None, root=ROOT
                 elif revision or previous_config:
                     retained = (retained_level or revision or previous_config)["theme"]
                     background = retained.get("backgroundImage") or retained.get("backgroundSprite")
-                    if (retained_level or revision) and background and retained.get("environment")==config["theme"].get("environment"):
+                    if archetype not in CANVAS_GAMES and (retained_level or revision) and background and retained.get("environment")==config["theme"].get("environment"):
                         config["theme"]["backgroundSprite"] = background
                     config["theme"].pop("sprites", None)
                     if retained.get("sprites"):
@@ -954,6 +1145,8 @@ def generate(client, archetype, topic, theme, level, *, previous=None, root=ROOT
                             config["theme"][f"class{i}Sprite"] = asset
                 else:
                     config["theme"].pop("sprites", None)
+                if archetype in CANVAS_GAMES:
+                    discard_missing_art(config, output.parent)
                 for slot, field in (("class0","class0Sprite"), ("class1","class1Sprite"), ("backgroundSprite","backgroundSprite")):
                     if not config["theme"].get(field):
                         providers[slot] = "procedural"

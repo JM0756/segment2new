@@ -503,8 +503,9 @@ const ArcadeEnvironment = (() => {
     ctx.restore();
   }
   function blit(ctx,image,...bounds){
+    const smoothing=ctx.imageSmoothingEnabled;
     ctx.imageSmoothingEnabled=false;
-    try{ctx.drawImage(image,...bounds);}finally{ctx.imageSmoothingEnabled=true;}
+    try{ctx.drawImage(image,...bounds);}finally{ctx.imageSmoothingEnabled=smoothing;}
   }
   function backdrop(ctx,w,h,image){
     const scale=Math.max(w/image.naturalWidth,h/image.naturalHeight);

@@ -23,10 +23,11 @@ for(const dir of fs.readdirSync(base).filter(name=>fs.existsSync(base+'/'+name+'
   const generatedPath = '../../../generated/'+dir+'/test_L1.json';
   for (const configPath of ['default.json', generatedPath]) {
     test(dir+' startup and host message with '+configPath,async ()=>{
+      const procedural=['Signal-Sorter','Feature-Classifier'].includes(dir);
       const elements=new Map();
       const imageURLs=[], drawings=[];
       const drawing = {
-        clearRect(){},createLinearGradient(){return {addColorStop(){}};},roundRect(){},setTransform(){},save(){},restore(){},strokeRect(){},strokeText(){},rotate(){},scale(){},stroke(){},moveTo(){},lineTo(){},translate(){},ellipse(){},fillText(label){drawings.push(label);},
+        clip(){}, clearRect(){},createLinearGradient(){return {addColorStop(){}};},roundRect(){},setTransform(){},save(){},restore(){},strokeRect(){},strokeText(){},rotate(){},scale(){},stroke(){},moveTo(){},lineTo(){},translate(){},ellipse(){},fillText(label){drawings.push(label);},
         measureText(text){return {width:text.length*5};},
         beginPath(){}, arc(){drawings.push('circle');}, fill(){},
         fillRect(){drawings.push(this.fillStyle);},
@@ -68,7 +69,8 @@ for(const dir of fs.readdirSync(base).filter(name=>fs.existsSync(base+'/'+name+'
         window:{devicePixelRatio:2,location:{search,href:'http://localhost/arcade/'+dir+'/source/index.html'+search},addEventListener:(type,fn)=>{if(type==='message')receive=fn;if(type==='keydown')keyDown=fn;if(type==='keyup')keyUp=fn;}},
         fetch:async url=>{requested=url;return {json:async ()=>config};}});
 
-      for(const file of ['../../tutorial.js','../../shuffle.js','game_logic.js','../../environment.js','sprites.js','../../field_cases.js','game.js','../../world_engine.js','../../world.js','../../animation.js','../../narrator.js','../../arcade_hud.js']) vm.runInContext(fs.readFileSync(path+file,'utf8'),context);
+      const scripts=fs.readFileSync(path+'index.html','utf8').matchAll(/<script src="([^"]+)"/g);
+      for(const [,file] of scripts) vm.runInContext(fs.readFileSync(path+file,'utf8'),context);
       await new Promise(resolve=>setImmediate(resolve));
       assert.equal(requested,configPath);
       assert.equal(elements.get('title').textContent,config.theme.title+(dir==='Signal-Sorter'?' · Stage '+(configPath==='default.json'?1:2):''));
@@ -77,14 +79,14 @@ for(const dir of fs.readdirSync(base).filter(name=>fs.existsSync(base+'/'+name+'
 
       } else {
         const assets='http://localhost/generated/'+dir+'/assets/';
-        assert.deepEqual(imageURLs,[assets+'first.png',assets+'missing.png',assets+'scene.png']);
-        assert.ok(drawings.includes('image'));
+        assert.deepEqual(imageURLs,[assets+'first.png',assets+'missing.png',...(procedural?[]:[assets+'scene.png'])]);
+        if(!procedural)assert.ok(drawings.includes('image'));
       }
 
       receive({source:parent,origin:'https://host.example',data:{type:'LOAD_CONFIG',config}});
       await new Promise(resolve=>setImmediate(resolve));
       const arena=elements.get('arena');arena.width=560;arena.height=144;arena.context=drawing;
-      if(configPath!== 'default.json'){
+      if(configPath!== 'default.json'&&!procedural){
         vm.runInContext(`for(const name of ['ground','foreground']){
           ArcadeEnvironment[name]=()=>{throw Error('Generated background covered by '+name)};
         }`,context);
@@ -96,7 +98,7 @@ for(const dir of fs.readdirSync(base).filter(name=>fs.existsSync(base+'/'+name+'
         const [x,y,w,h]=blits[0];
         assert.ok(x<=0 && y<=0 && x+w>=vm.runInContext('worldWidth',context) && y+h>=vm.runInContext('worldHeight',context));
       }
-      frame(performance.now());assert.equal(drawing.imageSmoothingEnabled,true);
+      frame(performance.now());assert.equal(drawing.imageSmoothingEnabled,!procedural);
       assert.equal(arena.width,1120);assert.equal(arena.height,490);
       if(dir==='Feature-Classifier' && configPath==='default.json'){
         for(const [width,height,scale] of [[800,450,450/620],[1920,1080,1.25],[390,740,.68]]){
@@ -144,7 +146,7 @@ for(const dir of fs.readdirSync(base).filter(name=>fs.existsSync(base+'/'+name+'
         assert.equal(intro.hidden,false);
         assert.equal(intro.children[0].children[1].textContent,config.theme.title);
         assert.equal(read('config.environment.platform.material'),'lab_tile');
-        assert.ok(read('deckTexture && deck.x>0 && deck.width<worldWidth'));
+        assert.ok(read('sceneRenderer && deck.x>0 && deck.width<worldWidth'));
         assert.equal(read('config.environment.weather.type'),'dust');
         assert.equal(read('config.environment.particles.type'),'neon_glints');
         for(const [label,weather,particles,style] of [['Reef','bubbles','spores','abyssal_neon'],

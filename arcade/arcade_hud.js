@@ -16,7 +16,7 @@ let reported=false, passed=false, guideStep=-1, lines=[], practiceActors=[];
 let escortMode,lastChoice,cohort,world,lowProfile,hover=null;
 const entryPaths=new Map(),held=new Set();
 let savedPilot=null,land,spawnUntil=-Infinity;
-let deck=null,deckTexture=null;
+let deck=null,sceneRenderer=null;
 const floorTop=()=>deck?.y??worldHeight*.43, floorHeight=()=>deck?.height??worldHeight*.37;
 let pilot=null,frameTime=0,track=[],lastMark=0;
 const movement={a:[-1,0],d:[1,0],w:[0,-1],s:[0,1],arrowleft:[-1,0],arrowright:[1,0],arrowup:[0,-1],arrowdown:[0,1]};
@@ -551,32 +551,19 @@ function resizeCanvas(){
     canvas.width=width;canvas.height=height;
   }
   const logicalWidth=Math.max(1,canvas.clientWidth),logicalHeight=Math.max(1,canvas.clientHeight);
-  if(layout?.logicalWidth!==logicalWidth || layout.logicalHeight!==logicalHeight){
+  const resized=layout?.logicalWidth!==logicalWidth || layout.logicalHeight!==logicalHeight;
+  if(resized){
     layout=arenaLayout(logicalWidth,logicalHeight);
   }
   // One transform scales sprites, text, particles and pointer hit boxes together.
   worldWidth=logicalWidth/layout.uiScale;
   worldHeight=logicalHeight/layout.uiScale;
-  const platform=(streamMode||escortMode)&&config.environment?.platform;
-  deck=platform?ArcadeHUD.deckBounds(worldWidth,worldHeight,platform):null;
-  if(deck){
-    const dw=Math.ceil(deck.width)+12,dh=Math.ceil(deck.height)+16;
-    if(!deckTexture||deckTexture.width!==dw||deckTexture.height!==dh){
-      deckTexture=document.createElement('canvas');deckTexture.width=dw;deckTexture.height=dh;
-      const painter=deckTexture.getContext('2d');
-      ArcadeHUD.drawDeck(painter,dw,dh,platform);
-      if(streamMode){
-        const corner=Math.min(14,dw/8,dh/8);
-        painter.save();painter.globalCompositeOperation='destination-in';
-        painter.fillStyle='#fff';painter.beginPath();painter.moveTo(corner,0);
-        for(const [x,y] of [[dw-corner,0],[dw,corner],[dw,dh-corner],[dw-corner,dh],
-          [corner,dh],[0,dh-corner],[0,corner]])painter.lineTo(x,y);
-        painter.fill();painter.restore();
-      }
-    }
+  if((streamMode||escortMode)&&(!sceneRenderer||resized)){
+    sceneRenderer=ProceduralWorld.createRenderer(worldWidth,worldHeight,config.environment);
+    deck=sceneRenderer.bounds;
   }
   ctx.setTransform(width/worldWidth,0,0,height/worldHeight,0,0);
-  ctx.imageSmoothingEnabled=true;
+  ctx.imageSmoothingEnabled=!sceneRenderer;
 }
 function drawMember(member,now,w,h){
   const x=member.x*w,y=member.y*h,art=member.actor.art??member.actor.slot;
@@ -659,14 +646,16 @@ function paint(now){
     ctx.translate(Math.sin(now*.09)*amplitude,Math.cos(now*.12)*amplitude*.6);
   }
   if(feedback&&now-feedback.start>=700)feedback=null;
-  const zoom=Math.max(w/scenery.width,worldHeight/scenery.height);
-  const sw=scenery.width*zoom,sh=scenery.height*zoom;
-  ArcadeEnvironment.blit(ctx,scenery,(w-sw)/2,(worldHeight-sh)/2,sw,sh);
-  if(land)ArcadeEnvironment.blit(ctx,land,0,0,w,worldHeight);
+  if(sceneRenderer)sceneRenderer.draw(ctx,now);
+  else{
+    const zoom=Math.max(w/scenery.width,worldHeight/scenery.height);
+    const sw=scenery.width*zoom,sh=scenery.height*zoom;
+    ArcadeEnvironment.blit(ctx,scenery,(w-sw)/2,(worldHeight-sh)/2,sw,sh);
+    if(land)ArcadeEnvironment.blit(ctx,land,0,0,w,worldHeight);
+  }
   (config.theme.environment?.props||[]).forEach((prop,i)=>{
     if(typeof prop==='object')ArcadeHUD.drawScenery(ctx,prop,w*(i%2?.92:.08),worldHeight*(.3+.10*Math.floor(i/2)),sceneryImages.get(prop.sprite),accent);
   });
-  if(deck)ctx.drawImage(deckTexture,deck.x-5,deck.y-5);
   if((streamMode||escortMode)&&config.environment)ArcadeHUD.drawClimate(ctx,w,worldHeight,now,config.environment,deck);
   else ArcadeHUD.drawAtmosphere(ctx,w,worldHeight,now,config.theme);
   for(const wave of waves)ArcadeHUD.drawWave(wave.ctx,wave.jagged,now);
@@ -850,13 +839,14 @@ async function start(data,path){
   if(data.archetype==='classifier')data=classifierPresentation(data);
   if(data.archetype==='sorter')data=sorterPresentation(data);
   const id=++generation;
+  const procedural=data.archetype==='classifier'||data.archetype==='sorter';
   const physicalArt=data.world_physics||{};
   const props=data.theme.environment?.props||[];
   const urls=new Set([...props,...(physicalArt.obstacles||[]),...(physicalArt.hazards||[]),...Object.values(physicalArt.structures||{})]
     .map(v=>v.sprite).filter(url=>/^assets\/[A-Za-z0-9_-]+\.png$/.test(url)));
   const [loaded,background,art]=await Promise.all([
     ArcadeSprites.preload(data.theme,path),
-    ArcadeSprites.loadImage(data.theme.backgroundImage||data.theme.backgroundSprite,path),
+    procedural?null:ArcadeSprites.loadImage(data.theme.backgroundImage||data.theme.backgroundSprite,path),
     Promise.all(Array.from(urls,async url=>[url,await ArcadeSprites.loadImage(url,path)]))
   ]);
   let physical=data.world_physics;
@@ -873,14 +863,17 @@ async function start(data,path){
   if(streamMode)world.hazards=world.hazards.slice(0,1);
   pilot=(escortMode||streamMode)?WorldEngine.controller(world):null;
   handoff=null;held.clear();track=[];frameTime=gameNow();hover=null;entryPaths.clear();
-  scenery=document.createElement('canvas');scenery.width=background?.naturalWidth||560;scenery.height=background?.naturalHeight||245;
-  const painter=scenery.getContext('2d');
-  if(background?.naturalWidth)ArcadeEnvironment.backdrop(painter,scenery.width,scenery.height,background);
-  else ArcadeEnvironment.drawArenaBackground(painter,scenery.width,scenery.height,data.theme);
-  const shade=painter.createLinearGradient(0,0,0,scenery.height);
-  shade.addColorStop(0,'rgba(7,13,28,.22)');shade.addColorStop(.48,'rgba(7,13,28,0)');
-  shade.addColorStop(1,'rgba(7,13,28,.24)');painter.fillStyle=shade;
-  painter.fillRect(0,0,scenery.width,scenery.height);
+  scenery=null;
+  if(!procedural){
+    scenery=document.createElement('canvas');scenery.width=background?.naturalWidth||560;scenery.height=background?.naturalHeight||245;
+    const painter=scenery.getContext('2d');
+    if(background?.naturalWidth)ArcadeEnvironment.backdrop(painter,scenery.width,scenery.height,background);
+    else ArcadeEnvironment.drawArenaBackground(painter,scenery.width,scenery.height,data.theme);
+    const shade=painter.createLinearGradient(0,0,0,scenery.height);
+    shade.addColorStop(0,'rgba(7,13,28,.22)');shade.addColorStop(.48,'rgba(7,13,28,0)');
+    shade.addColorStop(1,'rgba(7,13,28,.24)');painter.fillStyle=shade;
+    painter.fillRect(0,0,scenery.width,scenery.height);
+  }
   style=ArcadeEnvironment.structureStyle(data.theme);
   handlerStyle=ArcadeHUD.handlerStyle(data.theme);
   if(lowProfile){
@@ -890,8 +883,8 @@ async function start(data,path){
     });
   }
   accent=data.theme.environment?.accent_color||data.theme.accent||'#84dacc';
-  deckTexture=null;land=null;
-  if(!lowProfile&&!((streamMode||escortMode)&&data.environment?.platform)){
+  deck=null;sceneRenderer=null;land=null;
+  if(!lowProfile&&!procedural){
     land=document.createElement('canvas');land.width=560;land.height=300;
     ArcadeEnvironment.ground(land.getContext('2d'),land.width,land.height,data.theme);
   }
@@ -924,7 +917,7 @@ function pointerDestination(e){
   const b=canvas.getBoundingClientRect(),x=(e.clientX-b.left)*worldWidth/b.width-(deck?.x||0),y=(e.clientY-b.top)*worldHeight/b.height-floorTop();
   const coord={x:x/mapWidth(),y:y/floorHeight()};
   if(streamMode){
-    if(coord.x<0||coord.y<0||coord.x>1||coord.y>1)return null;
+    if(coord.x<0||coord.y<0||coord.x>=1||coord.y>=1)return null;
     const hardware=Object.keys(round.state.switches).map(id=>({x:round.state.points[id][0],y:round.state.points[id][1]}));
     const target=WorldEngine.nearby(coord,[...hardware,...world.hazards]);
     return {point:target||coord,action:target?'interact':''};

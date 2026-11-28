@@ -42,7 +42,7 @@ def build_messages(source, archetype, topic, theme, level, previous, generate_sp
         "Place one S entry, ? inspection pad and L/R gates at their world_physics coordinates. Connect all four by walking paths. "
         "Keep level 1 open, add obstacles at level 2 and terrain zones at level 3.")
     if archetype in ("Feature-Classifier", "Signal-Sorter"):
-        inputs["visual_keys"] = {"environment": {"weather": {}, "particles": {}, "platform": {}}, "titleScreen": {"catchyTitle": "", "divisionBadge": "", "tagline": "", "fontStyle": "", "artStyle": ""}}
+        inputs["visual_keys"] = {"environment": {"sceneType": "industrial_lab", "palette": {key: "#rrggbb" for key in ("skyTop", "skyBottom", "horizonPrimary", "horizonSecondary", "accentGlow")}, "weather": {}, "particles": {}, "platform": {}}, "titleScreen": {"catchyTitle": "", "divisionBadge": "", "tagline": "", "fontStyle": "", "artStyle": ""}}
     if archetype == "Feature-Classifier":
         inputs["cue_example"] = {"name":"aura", "role":"spurious", "values":["crimson_mist","blue_glow"],
                                  "label":"Aura", "value_labels":{"crimson_mist":"Crimson mist","blue_glow":"Blue glow"}}
@@ -64,7 +64,7 @@ def build_messages(source, archetype, topic, theme, level, previous, generate_sp
     inputs["constraints"].append(
         "Design a complete theme.environment for this specific world: setting_name, floor_style, "
         "primary_color, secondary_color, accent_color and at least two distinct perimeter props. "
-        "Each tier visits a distinct location within the world. Change layout, perimeter props and palette while preserving class identities, feature identifiers and cue terminology. Select the architectural layout matching the scenario (space-station, speakeasy, party, wasteland, laboratory, clinical, newsroom, archive, reactor-core, observation-deck, forest-edge, misty-hollow, ancient-ruins). Use original setting-specific materials and props. Give obstacles, hazards and station landmarks name, visualPrompt, role, primaryColor and accentColor. Put hazards in world_physics.hazards with dx/dy. Set platform.pattern (cobble/pavers/grate/planks/tiles/organic) and groutColor. Choreograph weather and particles with shape (droplet/flake/mote/streak/ring/spark), vx/vy in pixels per second, size, count, color, glow and pulseHz. Omit preset for a custom setting. "
+        "Each tier visits a distinct location within the world. Change layout, perimeter props and palette while preserving class identities, feature identifiers and cue terminology. Select the architectural layout matching the scenario (space-station, speakeasy, party, wasteland, laboratory, clinical, newsroom, archive, reactor-core, observation-deck, forest-edge, misty-hollow, ancient-ruins). Use original setting-specific materials and props. Give obstacles, hazards and station landmarks name, visualPrompt, role, primaryColor and accentColor. Put hazards in world_physics.hazards with dx/dy. Set platform.pattern (cobble/pavers/grate/planks/tiles/circuit/organic) and groutColor. Choreograph weather and particles with shape (droplet/flake/mote/streak/ring/spark), vx/vy in pixels per second, size, count, color, glow and pulseHz. Omit preset for a custom setting. "
         "Never supply class0Sprite, class1Sprite, backgroundSprite or image asset paths; the image stage writes them."
     )
     if level == 3:

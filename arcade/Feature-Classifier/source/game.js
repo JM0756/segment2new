@@ -9,7 +9,9 @@ function displayTheme(config){
   return {...theme,featureLabels};
 }
 // Older saved levels describe their scenery and class identity inside theme.
+const sceneWorld = typeof module === 'undefined' ? ProceduralWorld : require('../../procedural_world');
 function classifierPresentation(config){
+  const env=sceneWorld.environment(config);
   const theme=displayTheme(config),room=theme.environment||{},palette=theme.palette||{};
   const profiles=[
     [/noir|detective|precinct|speakeasy/i,'rain','sun_rays','cobblestone','brass_trim','noir_serif','noir_brass','Investigations Bureau'],
@@ -25,7 +27,7 @@ function classifierPresentation(config){
   }
   const [,weather,particles,material,borderStyle,fontStyle,artStyle,badge]=match||
     [null,'dust','neon_glints','lab_tile','bolted_frame','pixel_arcade','industrial_steel','Research Division'];
-  const env=config.environment||{},tint=room.accent_color||theme.accent||'#8acbc8';
+  const tint=room.accent_color||theme.accent||'#8acbc8';
   return {...config,theme,environment:{...env,
     weather:{type:weather,intensity:.45,angle:12,tint,...env.weather},
     particles:{type:particles,density:.35,tint,...env.particles},

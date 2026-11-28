@@ -769,6 +769,42 @@
             }
           },
           "additionalProperties": false
+        },
+        "sceneType": {
+          "enum": [
+            "alpine_night",
+            "conservatory",
+            "noir_street",
+            "abyssal_reef",
+            "space_observatory",
+            "industrial_lab"
+          ]
+        },
+        "palette": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "skyTop": {
+              "type": "string",
+              "pattern": "^#[0-9A-Fa-f]{6}$"
+            },
+            "skyBottom": {
+              "type": "string",
+              "pattern": "^#[0-9A-Fa-f]{6}$"
+            },
+            "horizonPrimary": {
+              "type": "string",
+              "pattern": "^#[0-9A-Fa-f]{6}$"
+            },
+            "horizonSecondary": {
+              "type": "string",
+              "pattern": "^#[0-9A-Fa-f]{6}$"
+            },
+            "accentGlow": {
+              "type": "string",
+              "pattern": "^#[0-9A-Fa-f]{6}$"
+            }
+          }
         }
       },
       "required": [

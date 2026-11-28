@@ -106,7 +106,7 @@ def test_startup_cleanup_migrates_opaque_characters_once_and_preserves_scenes(tm
 
 
 @pytest.mark.parametrize("animated", [False, True])
-def test_save_and_delete_draft_with_all_three_art_assets(tmp_path,monkeypatch,animated):
+def test_save_and_delete_draft_with_procedural_background(tmp_path,monkeypatch,animated):
     from email.message import Message
     from io import BytesIO
     from PIL import Image
@@ -156,7 +156,7 @@ def test_save_and_delete_draft_with_all_three_art_assets(tmp_path,monkeypatch,an
             assert (directory/art).read_bytes()==((tmp_path/data['path'][1:]).parent/art).read_bytes()
     item=next(i for i in server.catalog() if saved['config_path'] in i['levels'].values())
     expected_asset='/assets/class1_anim.png' if animated else '/assets/class1.png'
-    assert item['class1Sprite'].endswith(expected_asset) and '/.tmp/' not in item['backgroundSprite']
+    assert item['class1Sprite'].endswith(expected_asset) and item['backgroundSprite'] is None
     assert request('/api/saved-game',data,'DELETE')[0]==400
     status,_=request('/api/saved-game',dict(game=game,path=saved['config_path']),'DELETE')
     assert status==200 and not directory.exists()
@@ -175,9 +175,9 @@ def test_import_loads_repository_env_before_client_configuration(tmp_path, monke
     (studio.parent/'.env').write_text(
         ' export LLM_BASE_URL = "http://localhost:4321/v1"\n'
         "LLM_API_KEY='  test key #1  '\nLLM_MODEL = auto\n"
-        'IMAGE_MODEL = test-image\nPIXELLAB_API_KEY=pixel-test\n'
+        'IMAGE_MODEL = test-image\nUSE_PIXELLAB=true\nPIXELLAB_API_KEY=pixel-test\n'
     )
-    for key in ('LLM_BASE_URL','LLM_API_KEY','LLM_MODEL','IMAGE_MODEL','PIXELLAB_API_KEY'):
+    for key in ('LLM_BASE_URL','LLM_API_KEY','LLM_MODEL','IMAGE_MODEL','PIXELLAB_API_KEY','USE_PIXELLAB'):
         monkeypatch.delenv(key, raising=False)
     script = """
 import runpy, sys

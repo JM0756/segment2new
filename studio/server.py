@@ -173,7 +173,13 @@ def image_path(config_path, url):
 
 def copy_art(config, original_path, directory, prefix=''):
     theme = config['theme']
+    procedural = config.get('archetype') in ('sorter', 'classifier', 'orbit')
     for slot,url in list(artwork(config)):
+        if procedural and slot == 'background':
+            theme.pop('backgroundImage', None)
+            theme.pop('backgroundSprite', None)
+            theme.get('sprites', {}).pop('background_asset', None)
+            continue
         relative = f'assets/{prefix}{slot}.png'
         target = directory/relative
         target.parent.mkdir(exist_ok=True)
@@ -184,7 +190,12 @@ def copy_art(config, original_path, directory, prefix=''):
             with Image.open(BytesIO(base64.b64decode(encoded,validate=True))) as image:
                 image.convert('RGBA').save(target,format='PNG')
         else:
-            shutil.copyfile(image_path(original_path,url),target)
+            source = image_path(original_path,url)
+            if procedural and not source.is_file():
+                theme.pop(slot+'Sprite', None)
+                theme.get('sprites', {}).pop(slot+'_asset', None)
+                continue
+            shutil.copyfile(source,target)
         theme[slot+'Sprite'] = relative
         if slot == 'background':
             theme.pop('backgroundImage',None)
@@ -194,6 +205,9 @@ def copy_art(config, original_path, directory, prefix=''):
     for item in scenery_items(config):
         if item.get('sprite'):
             source = image_path(original_path,item['sprite'])
+            if procedural and not source.is_file():
+                item.pop('sprite')
+                continue
             relative = 'assets/'+prefix+source.name
             target = directory/relative
             target.parent.mkdir(exist_ok=True)

@@ -25,6 +25,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 logger = logging.getLogger(__name__)
 # ImageClient instances are per level, but provider credit belongs to the account.
 _exhausted_retro_keys = set()
+_exhausted_pixel_keys = set()
 _scenery_lock = Lock()
 
 
@@ -44,13 +45,6 @@ def scenery_items(config):
                  *config["theme"].get("environment", {}).get("props", [])):
         if isinstance(item, dict):
             yield item
-
-
-def classifier_backdrop(location, env, title):
-    return (f"Wide 16-bit pixel art panorama of {location} in {title}. Atmospheric horizon and perimeter scenery: "
-            f"{', '.join(map(visual_name,env['props']))}. Palette {env['primary_color']} {env['secondary_color']} {env['accent_color']}. "
-            "Frame the room shell with architecture, windows or vegetation along the top, left and right edges. Keep the horizon visible. Reserve a continuous empty lower-middle floor, about 63% of the image width and 55% of its height, for a recessed arena platform composited at runtime. "
-            "No central furniture, platform, characters, interface or text.")
 
 
 def clean_sprite_background(image):
@@ -128,7 +122,8 @@ class ImageClient:
         if not self.base.endswith("/v1"):
             self.base += "/v1"
         self.key = os.getenv("IMAGE_API_KEY") or os.getenv("LLM_API_KEY")
-        self.pixel_key = os.getenv("PIXELLAB_API_KEY", "").strip()
+        self.use_pixellab = os.getenv("USE_PIXELLAB", "").strip().lower() in {"1", "true", "yes", "on"}
+        self._pixel_key = os.getenv("PIXELLAB_API_KEY", "").strip()
         self.pixel_base = (os.getenv("PIXELLAB_BASE_URL") or "https://api.pixellab.ai/v1").strip().rstrip("/")
         self.model = os.getenv("IMAGE_MODEL") or "@cf/black-forest-labs/flux-1-schnell"
         self.retro_key = os.getenv("RETRODIFFUSION_API_KEY", "").strip()
@@ -136,7 +131,19 @@ class ImageClient:
         self.providers = {}
         self.provider_errors = []
 
+    @property
+    def pixel_key(self):
+        if self.use_pixellab and self._pixel_key not in _exhausted_pixel_keys:
+            return self._pixel_key
+        return ""
+
+    def _credit_exhausted(self):
+        _exhausted_pixel_keys.add(self._pixel_key)
+        return ImageGenerationError("PixelLab credit exhausted", 402)
+
     def scenery(self, directory, theme, item):
+        if not self.pixel_key:
+            raise ImageGenerationError("PixelLab is unavailable")
         def slug(text):
             return re.sub("[^a-z0-9]+", "-", text.lower()).strip("-")[:48]
         name = item["name"]
@@ -162,6 +169,8 @@ class ImageClient:
         """Build a four-frame horizontal sheet from PixelLab's 64px text animation."""
         if self.provider == "retrodiffusion" and self.retro_key not in _exhausted_retro_keys:
             raise ImageGenerationError("PixelLab animation disabled by Retro Diffusion provider lock")
+        if not self.pixel_key:
+            raise ImageGenerationError("PixelLab is unavailable")
         source = directory / asset
         relative = Path(asset).with_stem(source.stem + "_anim")
         try:
@@ -194,6 +203,11 @@ class ImageClient:
                         raise ValueError("Empty animation frame")
                     sheet.paste(cell, (index * 128, 0))
             sheet.save(directory / relative, format="PNG")
+        except HTTPError as error:
+            error.close()
+            if error.code == 402:
+                raise self._credit_exhausted() from error
+            raise ImageGenerationError(str(error), error.code) from error
         except (OSError, HTTPException, ValueError, KeyError, AttributeError, TypeError,
                 SyntaxError, Image.DecompressionBombError) as exc:
             raise ImageGenerationError(str(exc)) from exc
@@ -210,6 +224,8 @@ class ImageClient:
         if self.retro_key in _exhausted_retro_keys and "retrodiffusion" in order:
             order.remove("retrodiffusion")
         order = [p for p in order if (p != "retrodiffusion" or self.retro_key or self.provider == p) and (p != "pixellab" or self.pixel_key)]
+        if self.provider == "pixellab" and not self.pixel_key:
+            order = []
         failures = []
         for index, provider in enumerate(order):
             try:
@@ -217,6 +233,10 @@ class ImageClient:
                     raise ImageGenerationError("RETRODIFFUSION_API_KEY is missing")
                 path = self._generate_with(provider, prompt, directory, run_slug, slot)
             except ImageGenerationError as exc:
+                if provider == "pixellab" and exc.status == 402:
+                    if self.provider == "pixellab":
+                        break
+                    continue
                 reason = f"{provider}: {exc}"
                 status = exc.status
                 detail = str(exc) if provider == "retrodiffusion" else str(exc)[:500]
@@ -272,6 +292,8 @@ class ImageClient:
                     with urlopen(request, timeout=30) as response:
                         status = getattr(response, "status", 200)
                         if status != 200:
+                            if provider == "pixellab" and status == 402:
+                                raise self._credit_exhausted()
                             detail = response.read(500).decode("utf-8",errors="replace").strip()
                             raise ImageGenerationError(detail,status)
                         if provider == "retrodiffusion":
@@ -322,6 +344,9 @@ class ImageClient:
                 output = clean_sprite_background(image)
             output.save(target, format="PNG")
         except HTTPError as error:
+            if provider == "pixellab" and error.code == 402:
+                error.close()
+                raise self._credit_exhausted() from error
             try:
                 with error:
                     body = error.read() if provider == "retrodiffusion" else error.read(500)
