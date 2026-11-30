@@ -66,7 +66,7 @@ for(const dir of fs.readdirSync(base).filter(name=>fs.existsSync(base+'/'+name+'
       let frame;
       const context=vm.createContext({location:{search},performance,requestAnimationFrame(fn){frame=fn;},document,parent,URLSearchParams,URL,Image,setTimeout,clearTimeout,
         window:{devicePixelRatio:2,location:{search,href:'http://localhost/arcade/'+dir+'/source/index.html'+search},addEventListener:(type,fn)=>{if(type==='message')receive=fn;if(type==='keydown')keyDown=fn;if(type==='keyup')keyUp=fn;}},
-        fetch:async url=>{requested=url;return {json:async ()=>config};}});
+        fetch:async url=>{if(url==='../../floor_plans.json')return {json:async()=>require('../floor_plans.json')};requested=url;return {json:async ()=>config};}});
 
       const scripts=fs.readFileSync(path+'index.html','utf8').matchAll(/<script src="([^"]+)"/g);
       for(const [,file] of scripts) vm.runInContext(fs.readFileSync(path+file,'utf8'),context);
@@ -85,18 +85,37 @@ for(const dir of fs.readdirSync(base).filter(name=>fs.existsSync(base+'/'+name+'
       await new Promise(resolve=>setImmediate(resolve));
       const arena=elements.get('arena');arena.width=560;arena.height=144;arena.context=drawing;
       const primitiveCalls=new Set();
-      context.recordPrimitive=name=>primitiveCalls.add(name);
+      const fixtureRoles=new Set();
+      context.recordPrimitive=(name,options)=>{
+        primitiveCalls.add(name);
+        if(name==='drawChoice')fixtureRoles.add(options.role);
+        if(name==='drawControlStation')fixtureRoles.add(options.kind);
+      };
       vm.runInContext(`for(const name of Object.keys(ProceduralSprites)){
-        const draw=ProceduralSprites[name];ProceduralSprites[name]=(...args)=>{recordPrimitive(name);return draw(...args)};
+        const draw=ProceduralSprites[name];ProceduralSprites[name]=(...args)=>{recordPrimitive(name,args[3]);return draw(...args)};
       }`,context);
       frame(performance.now());
       assert.equal(drawing.imageSmoothingEnabled,false);
       assert.ok(vm.runInContext('sceneRenderer && deck.width<worldWidth && deck.y>0',context));
       assert.ok(drawings.has('image')); // The baked panorama and deck were composited.
-      for(const name of ['drawEmitterTower','drawTerminalConsole','drawWorldLabel','drawConduit'])
-        assert.ok(primitiveCalls.has(name),dir+' rendered '+name);
+      for(const name of ['drawEmitterTower','drawTerminalConsole','drawConduit'])
+        assert.equal(primitiveCalls.has(name),dir==='Signal-Sorter',dir+' fixture '+name);
+      assert.equal(primitiveCalls.has('drawChoice'),dir!=='Signal-Sorter');
+      assert.ok(primitiveCalls.has('drawWorldLabel'));
+      const plan=require('../floor_plans.json')[config.archetype];
+      const expectedRoles=[plan.choice,plan.checkpoint].filter(role=>role && role!=='scanner');
+      assert.deepEqual(fixtureRoles,new Set(expectedRoles));
       const centerSprite=dir==='Signal-Sorter'?'drawSwitchPad':dir==='Feature-Classifier'?'drawScannerPad':'drawControlStation';
       assert.ok(primitiveCalls.has(centerSprite),dir+' rendered '+centerSprite);
+      if(configPath==='default.json'){
+        await vm.runInContext('const declaredConfig=config;start({...config,environment:{...config.environment,fixtures:{}}},configPath)',context);
+        primitiveCalls.clear();
+        frame(performance.now());
+        for(const fixture of ['drawEmitterTower','drawTerminalConsole','drawConduit','drawChoice','drawControlStation','drawScannerPad'])
+          assert.ok(!primitiveCalls.has(fixture),dir+' rendered an undeclared '+fixture);
+        await vm.runInContext('start(declaredConfig,configPath)',context);
+        frame(performance.now());
+      }
       assert.equal(arena.width,1120);assert.equal(arena.height,490);
       if(dir==='Feature-Classifier' && configPath==='default.json'){
         for(const [width,height,scale] of [[800,450,450/620],[1920,1080,1.25],[390,740,.68]]){
@@ -171,7 +190,7 @@ for(const dir of fs.readdirSync(base).filter(name=>fs.existsSync(base+'/'+name+'
       assert.match(markup,/<\/header><\/section>\s*<section class="console"/);
       for(const id of ['phase','objective','itemId','traits','progress','pips','actions','help'])
         assert.ok(markup.split('<section class="console"')[1].includes('id="'+id+'"'));
-      assert.ok(drawings.has('SCAN'));
+      assert.ok(drawings.has(read('view.checkpointLabel')));
       for(const prefix of ['01 · ','02 · '])assert.ok([...drawings].some(label=>typeof label==='string' && label.startsWith(prefix)));
       const initialScore=read('JSON.stringify(view.score)');
       assert.match(instruction(),/Part 1 · 1\/6/);

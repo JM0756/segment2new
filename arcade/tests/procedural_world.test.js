@@ -89,3 +89,50 @@ for(const game of ['Feature-Classifier','Signal-Sorter']){
     }
   });
 }
+
+test('every archetype keeps full entity footprints on the deck, including edge spawns and custom switches',()=>{
+  const fs=require('node:fs'),path=require('node:path'),plans=require('../floor_plans.json');
+  const root=path.resolve(__dirname,'..'),layouts=new Set();
+  for(const dir of fs.readdirSync(root).filter(name=>fs.existsSync(path.join(root,name,'source/game.js')))){
+    const config=require(path.join(root,dir,'source/level3.json')),plan=plans[config.archetype];
+    const physics=structuredClone(config.world_physics);
+    physics.hazards=[{x:-2,y:4,dx:0,dy:-1}];
+    const map=engine.project(config.tilemap,physics,false,3,2,plan);
+    layouts.add(JSON.stringify(Object.values(map.structures).map(p=>[p.x,p.y])));
+    const points=[...map.obstacles,...map.hazards,...Object.values(map.structures)];
+    const players=[engine.controller(map,{x:-3,y:2}),engine.controller(map,{x:3,y:-2})];
+    for(const player of players){
+      points.push(player.pos());
+      for(let step=0;step<60;step++)points.push(player.step(-1,1,.1));
+    }
+    for(let i=0;i<9;i++)points.push(world.stationPoint(plan.layoutStyle,map,9,i));
+    if(config.archetype==='sorter'){
+      config.environment={fixtures:{nodes:{...plan.nodes,emit:{role:'emitter',x:-3,y:5}}}};
+      const round=require('../Signal-Sorter/source/game').createRound(config,3);
+      points.push(...Object.values(round.state.points).map(([x,y])=>({x,y})));
+    }
+    for(const [width,height] of [[400,230],[560,245],[390,740],[1920,1080]]){
+      const bounds=world.getDeckBounds(width,height,{...world.environment(config),layoutStyle:plan.layoutStyle});
+      const plane=world.playPlane(bounds);
+      for(const p of points){
+        const x=plane.x+p.x*plane.width,y=plane.y+p.y*plane.height;
+        assert.ok(x-24>=bounds.x && x+24<=bounds.x+bounds.width,dir+' horizontal footprint');
+        assert.ok(y-43>=bounds.y && y+8<=bounds.y+bounds.height,dir+' vertical footprint');
+      }
+    }
+  }
+  assert.equal(layouts.size,7);
+});
+
+test('layout styles change the baked frame and backdrop depth even with the same palette and surface',()=>{
+  const frames=new Set(),skies=new Set();
+  for(const {layoutStyle} of Object.values(require('../floor_plans.json'))){
+    const layers=[];
+    world.createRenderer(960,540,{layoutStyle,sceneType:'noir_street',surfacePattern:'planks'},()=>{
+      const layer=canvas();layers.push(layer);return layer;
+    });
+    skies.add(layers[0].signature());frames.add(layers[1].signature());
+  }
+  assert.equal(frames.size,7);
+  assert.ok(skies.size>=5);
+});

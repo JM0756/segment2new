@@ -1,5 +1,7 @@
 """Generate and validate an activity. Run with --help for CLI options."""
 import argparse
+import colorsys
+import hashlib
 from datetime import datetime, timezone
 import json
 import os
@@ -13,6 +15,7 @@ from time import monotonic, sleep
 from uuid import uuid4
 
 if __package__:
+    from .validator import normalize_level, strip_metadata
     from .tilemap import clear_walking_lanes, curated_tilemap, valid_tilemap
     from .world_physics import default_world, edits_since, geometry_error, merge, patch_world
     from .settings import load_env
@@ -20,6 +23,7 @@ if __package__:
     from .llm_client import APIError, GatewayTimeout, LLMClient, UnusableCompletion, parse_config
     from .prompts import UI_KEYS, KNOBS, CLASSIFIER, PROMPT_VERSION, SPRITE_STYLE, build_messages
 else:
+    from validator import normalize_level, strip_metadata
     from tilemap import clear_walking_lanes, curated_tilemap, valid_tilemap
     from world_physics import default_world, edits_since, geometry_error, merge, patch_world
     from settings import load_env
@@ -31,10 +35,15 @@ ROOT = Path(__file__).resolve().parents[1]
 GAMES = ROOT / "arcade"
 LOG = ROOT / "generator/logs/generation_logs.jsonl"
 ARCHETYPES = ("Feature-Classifier", *KNOBS)
+FLOOR_PLANS = json.loads((GAMES / "floor_plans.json").read_text())
 
 
-def validate(source, archetype, config, level):
-    normalize_required_ui(config, tier_default(source, level), archetype)
+def validate(source, archetype, config, level, *, normalized=False):
+    if not normalized:
+        exemplar = tier_default(source, level)
+        normalize_required_ui(config, exemplar, archetype)
+        config = normalize_level(config, exemplar, level)
+        world_presentation(config, "", None)
     with TemporaryDirectory() as folder:
         candidate = Path(folder) / "candidate.json"
         candidate.write_text(json.dumps(config))
@@ -216,7 +225,7 @@ def attach_sprites(config, previous, source, archetype, level, directory, stem, 
                     except (ImageGenerationError,OSError) as exc:
                         if getattr(exc, "status", None) != 402:
                             warnings.append(f"{node['name']} scenery unavailable: {exc}")
-        error = validate(source, archetype, config, level)
+        error = validate(source, archetype, config, level, normalized=True)
         if error:
             raise ImageGenerationError(error)
     except ImageGenerationError:
@@ -590,7 +599,13 @@ def short_label(text):
     label = " ".join(text.split())
     if len(label) <= 22:
         return label
-    return label[:23].rsplit(" ", 1)[0][:22]
+    words = label.split()
+    kept = [words[0]]
+    for word in words[1:]:
+        if len(" ".join([*kept, word])) > 22:
+            break
+        kept.append(word)
+    return " ".join(kept)
 
 
 def prompt_classes(text):
@@ -614,14 +629,18 @@ def named_field(text, field):
     return short_label(match[1]) if match else None
 
 
-def local_title(request, hint, scene, archetype):
+def subject_label(request):
+    place = re.search(r"(?i)\b(?:set (?:it )?in|takes place in|(?:setting|theme)\s*[:=]|about)\s+(?:an? |the )?([^.,;!\n]+)", request)
+    subject = place[1] if place else prompt_title(request) or request.partition("\n")[0]
+    subject = re.sub(r"(?i)^(?:please )?(?:create|build|design|make) (?:me )?(?:an? )?(?:game (?:about|for) )?", "", subject)
+    subject = re.split(r"(?i)\s+with\s+|[.;!]", subject, maxsplit=1)[0]
+    words = re.findall(r"[\w’-]+", subject)
+    return " ".join(words[:4]).title() or "Field"
+
+
+def local_title(location, hint, archetype):
     if hint and len(hint.split()) <= 4:
         return " ".join(hint.split())
-    location = SCENES[scene][1]
-    if scene == "industrial_lab":
-        place = re.search(r"(?i)\b(?:set (?:it )?in|takes place in|setting\s*[:=])\s+(?:an? |the )?([^.,;!\n]+)", request)
-        if place:
-            location = " ".join(place[1].split()[:3]).title()
     suffix = {"sorter": "Relay", "classifier": "Survey", "audit": "Evidence Desk", "threshold": "Alert Desk",
               "retrieval": "Search Desk", "reward": "Workshop", "neighbors": "Vote"}
     return f"{location} {suffix[archetype]}"
@@ -640,24 +659,40 @@ def apply_local_prompt(config, request, revision, title_hint):
     scene = requested_scene or config.get("environment", {}).get("sceneType") or "industrial_lab"
     if scene not in SCENES:
         scene = "industrial_lab"
-    location = SCENES[scene][1]
+    location = subject_label(request)
     if not title:
-        title = local_title(request, "" if revision else title_hint, scene, config["archetype"])
+        title = local_title(location, "" if revision else title_hint, config["archetype"])
     theme["title"] = title
-    themed = not revision or bool(requested_scene)
+    themed = not revision or bool(requested_scene or re.search(r"(?i)\b(?:set (?:it )?in|setting\s*[:=]|takes place in)\b", request))
     if themed:
         colors = scene_palette(scene)
         room = theme["environment"]
         room.pop("preset", None)
         room.update(setting_name=location, floor_style=SCENES[scene][2], primary_color=colors["horizonSecondary"],
                     secondary_color=colors["horizonPrimary"], accent_color=colors["accentGlow"])
+        room["props"] = [dict(name=f"{location} {role}", role=role, shape=shape)
+                         for role, shape in (("storage", "crate"), ("marker", "relay"))]
         theme["accent"] = colors["accentGlow"]
         config["environment"] = {"sceneType": scene}
         config.pop("titleScreen", None)
         if "world_physics" in config:
             config["world_physics"]["structures"]["entry"]["label"] = location
+    if themed and not requested_scene:
+        # Give open-ended settings a stable palette even without a matching scenic preset.
+        seed = int.from_bytes(hashlib.sha256(location.encode()).digest()[:2], "big") / 65536
+        def tint(lightness, offset=0):
+            rgb = colorsys.hls_to_rgb((seed + offset) % 1, lightness, .42)
+            return "#" + "".join(f"{round(c * 255):02x}" for c in rgb)
+        colors = dict(skyTop=tint(.14), skyBottom=tint(.52), horizonPrimary=tint(.39),
+                      horizonSecondary=tint(.23), accentGlow=tint(.76, .35))
+        config["environment"]["palette"] = colors
+        room.update(primary_color=colors["horizonSecondary"], secondary_color=colors["horizonPrimary"],
+                    accent_color=colors["accentGlow"])
     if requested_pattern:
         config.setdefault("environment", {}).setdefault("platform", {})["pattern"] = requested_pattern[1].lower()
+    style = re.search(r"(?i)\b(?:layoutStyle|layout style|layout)\s*[:=]\s*([\w-]+)", request)
+    if style and style[1].lower() in {p["layoutStyle"] for p in FLOOR_PLANS.values()}:
+        config.setdefault("environment", {})["layoutStyle"] = style[1].lower()
     if themed or not revision or title != revision["theme"]["title"]:
         config.setdefault("titleScreen", {})["catchyTitle"] = title
     if config["archetype"] == "sorter":
@@ -668,7 +703,7 @@ def apply_local_prompt(config, request, revision, title_hint):
             cores = list(terminals.groups())
         if themed:
             theme.update(setting=f"Route the carrier stream through {location}.", emitterLabel=f"{location} Emitter",
-                         coreALabel="Alpha Core", coreBLabel="Beta Core", sinkLabel="Static Ground")
+                         coreALabel=f"{location} A", coreBLabel=f"{location} B", sinkLabel=f"{location} Sink")
         for key, name in zip(("coreALabel", "coreBLabel"), dict.fromkeys(cores)):
             theme[key] = name
         if sinks:
@@ -685,18 +720,74 @@ def apply_local_prompt(config, request, revision, title_hint):
     elif config["archetype"] == "classifier":
         names = prompt_classes(request)
         if names or themed:
-            theme["options"] = names or ["Class A", "Class B"]
+            theme["options"] = names or [f"{location} A", f"{location} B"]
             for i, name in enumerate(theme["options"]):
                 theme["class"+str(i)] = {"name": name}
             theme["setting"] = f"In {location}, distinguish {theme['options'][0]} from {theme['options'][1]}."
     else:
-        apply_domain_labels(config, request)
+        apply_domain_labels(config, request, location if themed else None)
         if themed:
             task = re.sub(r"^At [^,.]+,\s*", "", theme["setting"], flags=re.I)
             theme["setting"] = f"{location} · {task}"
 
+    if not revision:
+        derive_task(config, request)
 
-def apply_domain_labels(config, request):
+
+def derive_task(config, request):
+    """Instantiate a solvable tier using the requested setting and the evaluator's inputs."""
+    m, t, kind = config["mechanics"], config["theme"], config["archetype"]
+    subject = t["environment"]["setting_name"]
+    seed = int.from_bytes(hashlib.sha256(request.encode()).digest()[:4], "big")
+    if kind == "neighbors":
+        target = re.search(r"(?i)\btarget\s*[:=]\s*(-?\d+)", request)
+        offset = (int(target[1]) if target else seed % 41) - m["target"]
+        m["target"] += offset
+        m["positions"] = [x + offset for x in m["positions"]]
+        k = re.search(r"(?i)\bk\s*[:=]\s*(\d+)", request)
+        if k and 0 < int(k[1]) <= len(m["positions"]):
+            m["k"] = int(k[1])
+        task = f"Find the {m['k']} nearest observations to {m['target']} at {subject}."
+    elif kind == "audit":
+        total = 12 + seed % 79
+        t["sources"] = [f"The {subject} register lists {total} observations for the first session."]
+        t["claims"] = [
+            (f"The first {subject} session recorded {total} observations.",
+             f"The first {subject} session recorded {total + i + 1} observations.",
+             f"The next {subject} session will record {total + i} observations.")[answer]
+            for i, answer in enumerate(m["answers"])]
+        task = f"Choose the verdict that the {subject} record supports for each claim."
+    elif kind == "retrieval":
+        names = [label.partition(" — ")[0] for label in t["options"]]
+        count = len(names)
+        m["order"] = [(i + seed % count) % count for i in m["order"]]
+        t["options"] = [name + " — " + (f"{subject} step {m['order'].index(i)+1}."
+                        if i in m["order"] else f"Background on {subject}.") for i, name in enumerate(names)]
+        task = f"Find the {subject} steps and rank their sources in sequence."
+    elif kind == "reward":
+        t["axes"] = f"{subject} output / time / cost"
+        task = f"Adjust the weights so {t['options'][m['goal']]} earns the highest score."
+    elif kind == "threshold":
+        for key in ("missCost", "falseAlarmCost"):
+            match = re.search(rf"(?i)\b{key}\s*[:=]\s*(\d+)", request)
+            if match and 1 <= int(match[1]) <= 10:
+                m[key] = int(match[1])
+        task = f"Choose a cutoff for {subject} that catches at least {m['minHits']} positive records."
+    elif kind == "sorter":
+        task = f"Route {t.get('lowLabel', 'Low')} to {t['coreALabel']} and {t.get('highLabel', 'High')} to {t['coreBLabel']}."
+    else:
+        return  # Classifier traits, values and cases are bound by apply_classifier_identity.
+    field = {"sorter": "samples", "threshold": "records", "reward": "weights", "audit": "answers"}.get(kind)
+    if field:
+        # Rotate complete examples, preserving answer indices, thresholds and attainable scores.
+        shift = seed % len(m[field])
+        m[field] = m[field][shift:] + m[field][:shift]
+        if kind == "audit":
+            t["claims"] = t["claims"][shift:] + t["claims"][:shift]
+    t.update(setting=task, tutorial=task, hint=task)
+
+
+def apply_domain_labels(config, request, location=None):
     """Rename display values in template order, retaining answer indices and class IDs."""
     kind, theme = config["archetype"], config["theme"]
     markers = {"threshold": "alerts?|classes|outcomes", "audit": "verdicts|decisions",
@@ -710,6 +801,9 @@ def apply_domain_labels(config, request):
     if len(labels) < 2:
         labels = prompt_classes(request) or []
     labels = [short_label(label) for label in labels if label.strip()]
+    if location and not labels:
+        count = len(theme.get("classLabels") or theme["options"])
+        labels = [f"{location} {i+1}" for i in range(count)]
     if kind == "neighbors":
         theme["classLabels"].update(dict(zip(theme["classLabels"], labels)))
     else:
@@ -756,7 +850,9 @@ def world_presentation(config, request, previous):
                                      deckFill=room.get("primary_color", "#27383d"), gridLine=room.get("secondary_color", "#405357"),
                                      borderAccent=accent, bayLeftAccent=palette.get("team0", "#77d6cc"),
                                      bayRightAccent=palette.get("team1", "#f2ab79")))
-    environment.update(sceneType=selected, palette=scene_palette(selected))
+    plan = FLOOR_PLANS.get(config.get("archetype"), {})
+    environment.update(sceneType=selected, palette=scene_palette(selected), layoutStyle=plan.get("layoutStyle", "field"))
+    environment["fixtures"] = {k: plan[k] for k in ("checkpoint", "choice", "nodes") if k in plan}
     environment["platform"]["pattern"] = SCENES[selected][2]
     platform = authored.get("platform", {})
     if isinstance(platform, dict):
@@ -805,6 +901,8 @@ def world_presentation(config, request, previous):
                 elif isinstance(supplied.get(layer),dict) and "name" in supplied[layer]:
                     supplied[layer].setdefault("type", supplied[layer].pop("name"))
         config[key] = merge(merge(defaults, inherited), supplied) if isinstance(supplied, dict) else supplied
+        if key == "environment" and isinstance(supplied, dict) and "fixtures" in supplied:
+            config[key]["fixtures"] = supplied["fixtures"]
 
 
 def environment_name(name):
@@ -858,7 +956,7 @@ def tier_base(source, level, previous, used_layouts):
 
 def unpack_levels(response, level):
     try:
-        data = parse_config(response)
+        data = strip_metadata(parse_config(response))
     except ValueError:
         # A token cap may cut off a later tier after the anchor object has closed.
         match = re.match(r'^\s*(?:```json\s*)?\{\s*"level' + str(level) + r'"\s*:\s*', response or "")
@@ -875,7 +973,7 @@ def unpack_levels(response, level):
                 if not levels:
                     raise
                 break
-            levels[key] = value
+            levels[key] = strip_metadata(value)
             following = re.match(r'\s*,\s*"(level[123])"\s*:\s*', response[end:])
             if not following:
                 break
@@ -888,7 +986,11 @@ def unpack_levels(response, level):
         data = {**game, **{key: value for key, value in data.items() if key != "game"}}
         lift_ui(data, ui_fields(game))
     levels = data.pop("levels", None)
-    if isinstance(levels, list):
+    if isinstance(levels, list) and all(type(n) is int for n in levels):
+        data["levels"] = levels
+    elif isinstance(levels, list) and all(isinstance(v, dict) and "tier" in v and "config" in v for v in levels):
+        data["levels"] = [v["tier"] for v in levels]
+    elif isinstance(levels, list):
         levels = {f"level{number}": entry for number, entry in enumerate(levels[:3], 1)}
     if isinstance(levels, dict):
         for number in (1, 2, 3):
@@ -896,12 +998,14 @@ def unpack_levels(response, level):
             entry = levels.get(key, levels.get(str(number)))
             if entry is not None:
                 data.setdefault(key, entry)
-    for key in ("environment", "titleScreen"):
+    if any(f"level{n}" in data for n in (1, 2, 3)):
+        data.setdefault(f"level{level}", {})
+    for key in ("theme", "mechanics", "environment", "titleScreen"):
         if isinstance(data.get(key), dict):
             for number in (1, 2, 3):
                 entry = data.get(f"level{number}")
                 if isinstance(entry, dict):
-                    entry[key] = merge(data[key], entry.get(key, {}))
+                    entry[key] = merge(data[key], entry[key]) if isinstance(entry.get(key), dict) else copy.deepcopy(data[key])
     return data
 
 
@@ -962,6 +1066,19 @@ def generate(client, archetype, topic, theme, level, *, previous=None, root=ROOT
                          'then the other level keys (level1, level2, level3). Each value may patch theme, world_physics and tilemap. When visual_keys are supplied, include environment and titleScreen patches. For physical edits return only world_physics patches. '
                          'Include only changed fields. Tier-specific mechanics and missing theme fields '
                          'come from validated templates. Use distinct environments. Stay under 1400 tokens.'})
+    request = instruction or (theme + "\n" + topic).strip()
+    template = copy.deepcopy(revision) if revision else tier_base(source, level, previous_config, used_layouts)
+    if not previous_config and not revision:
+        apply_local_prompt(template, request, None, theme)
+        template["theme"]["subtitle"] = topic.strip()
+    elif previous_config and (bundle or {}).get("_derived_task") and not revision:
+        # Carry prompt-derived examples forward at the new tier's own difficulty.
+        next_tier = tier_default(source, level)
+        apply_local_prompt(next_tier, bundle["_derived_task"], None, theme)
+        template["mechanics"] = next_tier["mechanics"]
+        for key in ("setting", "hint", "tutorial", "options", "classLabels", "claims", "sources", "axes"):
+            if key in next_tier["theme"]:
+                template["theme"][key] = next_tier["theme"][key]
     fallback_reason = None
     failures = []
     api_errors = []
@@ -983,13 +1100,14 @@ def generate(client, archetype, topic, theme, level, *, previous=None, root=ROOT
                 if progress:
                     progress(f"Level {level} · building local fallback")
                 fallback_reason = "No usable gateway completion after three attempts. Using the local tier template."
-                config = copy.deepcopy(revision) if revision else tier_base(source, level, previous_config, used_layouts)
+                config = copy.deepcopy(template)
+                if revision:
+                    apply_local_prompt(config, request, revision, theme)
                 if not previous_config and not revision:
-                    config["theme"]["title"] = theme.strip() or config["theme"]["title"]
-                    config["theme"]["subtitle"] = topic.strip()
-                    config["theme"]["environment"]["setting_name"] = (theme.strip() or topic.strip())[:100] or config["theme"]["environment"]["setting_name"]
                     config.pop("world_physics", None)
                     config.pop("tilemap", None)
+                    if bundle is not None:
+                        bundle["_derived_task"] = request
                 if bundle is not None and instruction:
                     bundle["_cue_request"] = instruction
             elif bundle is None:
@@ -1027,7 +1145,9 @@ def generate(client, archetype, topic, theme, level, *, previous=None, root=ROOT
                 original = revision
                 if previous and bundle.get("_physics_revision"):
                     original = (revision_levels or {}).get(level)
-                base = copy.deepcopy(original) if original else tier_base(source, level, previous_config, used_layouts)
+                base = copy.deepcopy(original or template)
+                if fallback_reason and original:
+                    apply_local_prompt(base, request, original, theme)
                 if previous and (not isinstance(entry, dict) or attempt > 1):
                     fallback_reason = "Derived from the accepted level using the local tier template."
                     config = base
@@ -1040,8 +1160,13 @@ def generate(client, archetype, topic, theme, level, *, previous=None, root=ROOT
                     base["tilemap"] = entry.get("tilemap")
                     base.pop("world_physics", None)
                     if not previous and not revision:
-                        base["theme"]["title"] = theme.strip() or base["theme"]["title"]
-                        base["theme"]["subtitle"] = topic.strip()
+                        if fallback_reason or not entry.get("theme"):
+                            bundle["_derived_task"] = request
+                        if entry.get("theme", {}).get("options"):
+                            for field in ("class0", "class1"):
+                                base["theme"].pop(field, None)
+                        if entry.get("theme", {}).get("title"):
+                            base.pop("titleScreen", None)
                     for field, value in entry.get("theme", {}).items():
                         if isinstance(value, dict) and isinstance(base["theme"].get(field), dict):
                             base["theme"][field].update(value)
@@ -1061,9 +1186,18 @@ def generate(client, archetype, topic, theme, level, *, previous=None, root=ROOT
             category, error = "json_parse_error", str(exc)
             recoverable = True
         else:
-            if fallback_reason and not previous_config:
-                request = instruction or (theme + "\n" + topic).strip()
-                apply_local_prompt(config, request, revision, theme)
+            baseline = copy.deepcopy(template)
+            normalize_required_ui(config, exemplar, archetype)
+            authored_theme = config.get("theme") if isinstance(config, dict) else None
+            if isinstance(authored_theme, dict) and (authored_theme.get("options") or authored_theme.get("classLabels")):
+                for key in baseline["theme"].keys() - exemplar["theme"].keys():
+                    baseline["theme"].pop(key)
+                if not previous_config and not revision:
+                    baseline["mechanics"] = exemplar["mechanics"]
+            if isinstance(authored_theme, dict) and authored_theme.get("title"):
+                baseline.pop("environment", None)
+                baseline.pop("titleScreen", None)
+            config = normalize_level(config, baseline, level)
             normalize_required_ui(config, exemplar, archetype)
             retained_level = None
             if (bundle or {}).get("_physics_revision"):
@@ -1118,7 +1252,7 @@ def generate(client, archetype, topic, theme, level, *, previous=None, root=ROOT
                     compact_classifier_cues(config["theme"])
                 world_presentation(config, instruction or f"{topic} {theme}", previous_config)
             rows = config.pop("tilemap",None) if isinstance(config,dict) else None
-            error = validate(source, archetype, config, level)
+            error = validate(source, archetype, config, level, normalized=True)
             if error is None:
                 if not valid_tilemap(rows, level):
                     rows = curated_tilemap(config["world_physics"],level)

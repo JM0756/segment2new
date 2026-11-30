@@ -83,6 +83,9 @@
             "accentColor": {
               "type": "string",
               "pattern": "^#[0-9a-fA-F]{6}$"
+            },
+            "visualStyle": {
+              "type": "string"
             }
           },
           "required": [
@@ -169,6 +172,9 @@
             "accentColor": {
               "type": "string",
               "pattern": "^#[0-9a-fA-F]{6}$"
+            },
+            "visualStyle": {
+              "type": "string"
             }
           },
           "required": [
@@ -323,6 +329,9 @@
             "accentColor": {
               "type": "string",
               "pattern": "^#[0-9a-fA-F]{6}$"
+            },
+            "visualStyle": {
+              "type": "string"
             }
           },
           "additionalProperties": false
@@ -360,6 +369,62 @@
             "accentGlow": {
               "type": "string",
               "pattern": "^#[0-9A-Fa-f]{6}$"
+            }
+          }
+        },
+        "layoutStyle": {
+          "enum": [
+            "bays",
+            "branches",
+            "bench",
+            "tribunal",
+            "stacks",
+            "workbench",
+            "field"
+          ]
+        },
+        "surfacePattern": {
+          "type": "string"
+        },
+        "fixtures": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "checkpoint": {
+              "type": "string"
+            },
+            "choice": {
+              "type": "string"
+            },
+            "nodes": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "object",
+                "required": [
+                  "role"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "role": {
+                    "type": "string"
+                  },
+                  "shape": {
+                    "type": "string"
+                  },
+                  "visualStyle": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  },
+                  "x": {
+                    "type": "number"
+                  },
+                  "y": {
+                    "type": "number"
+                  }
+                }
+              }
             }
           }
         }
@@ -455,6 +520,12 @@
             "sprite": {
               "type": "string",
               "pattern": "^assets/[a-zA-Z0-9_-]+[.]png$"
+            },
+            "shape": {
+              "type": "string"
+            },
+            "visualStyle": {
+              "type": "string"
             }
           },
           "additionalProperties": false

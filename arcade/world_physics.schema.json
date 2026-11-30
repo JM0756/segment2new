@@ -89,6 +89,12 @@
             "sprite": {
               "type": "string",
               "pattern": "^assets/[a-zA-Z0-9_-]+[.]png$"
+            },
+            "shape": {
+              "type": "string"
+            },
+            "visualStyle": {
+              "type": "string"
             }
           },
           "required": [
@@ -165,6 +171,12 @@
             "sprite": {
               "type": "string",
               "pattern": "^assets/[a-zA-Z0-9_-]+[.]png$"
+            },
+            "shape": {
+              "type": "string"
+            },
+            "visualStyle": {
+              "type": "string"
             }
           },
           "required": [
@@ -247,6 +259,12 @@
             "sprite": {
               "type": "string",
               "pattern": "^assets/[a-zA-Z0-9_-]+[.]png$"
+            },
+            "shape": {
+              "type": "string"
+            },
+            "visualStyle": {
+              "type": "string"
             }
           },
           "required": [
@@ -330,6 +348,12 @@
             "sprite": {
               "type": "string",
               "pattern": "^assets/[a-zA-Z0-9_-]+[.]png$"
+            },
+            "shape": {
+              "type": "string"
+            },
+            "visualStyle": {
+              "type": "string"
             }
           },
           "required": [
@@ -423,6 +447,12 @@
           "sprite": {
             "type": "string",
             "pattern": "^assets/[a-zA-Z0-9_-]+[.]png$"
+          },
+          "shape": {
+            "type": "string"
+          },
+          "visualStyle": {
+            "type": "string"
           }
         },
         "required": [
@@ -506,6 +536,12 @@
                 "type": "number",
                 "minimum": 0.06,
                 "maximum": 0.9
+              },
+              "shape": {
+                "type": "string"
+              },
+              "visualStyle": {
+                "type": "string"
               }
             },
             "required": [
@@ -571,6 +607,12 @@
             "sprite": {
               "type": "string",
               "pattern": "^assets/[a-zA-Z0-9_-]+[.]png$"
+            },
+            "shape": {
+              "type": "string"
+            },
+            "visualStyle": {
+              "type": "string"
             }
           },
           "additionalProperties": false

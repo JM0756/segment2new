@@ -51,7 +51,8 @@ def test_first_pass(tmp_path, game):
     cfg = default(game)
     path, record, client = run(tmp_path, ["```json\n" + json.dumps(cfg) + "\n```"], game)
     prompt = json.loads(client.complete.call_args.args[0][1]["content"])
-    for name in ("config_schema", "default", "levels"):
+    assert "$ref" not in json.dumps(prompt["config_schema"])
+    for name in ("default", "levels"):
         fixture = ARCADE / game / "source" / f"{name}.json"
         assert prompt[name] == json.loads(fixture.read_text())
     saved = json.loads(path.read_text())
@@ -60,6 +61,7 @@ def test_first_pass(tmp_path, game):
             assert saved["theme"].pop(key)
     assert saved.pop("environment")["platform"]
     assert saved.pop("titleScreen")["catchyTitle"]
+    assert saved.pop("levels") == [1]
     assert saved == cfg
     assert record["passed"] and record["first_pass_success"]
     assert record["attempts"] == 1
@@ -69,17 +71,17 @@ def test_first_pass(tmp_path, game):
 def test_validator_error_is_returned_verbatim(tmp_path):
     cfg = default("Feature-Classifier")
     bad = copy.deepcopy(cfg)
-    del bad["theme"]["title"]
+    bad["theme"]["title"] = 42
     path, row, client = run(tmp_path, [json.dumps(bad), json.dumps(cfg)])
     repair = client.complete.call_args.args[0][-2]["content"]
     assert "schema_validation_error:\nFAIL" not in repair  # validator prints raw error lines
-    assert "schema_validation_error:\n'title' is a required property\n" in repair
+    assert "schema_validation_error:\n42 is not of type 'string'\n" in repair
     assert path and row["attempts"] == 2 and not row["first_pass_success"]
     assert row["failure_categories"] == ["schema_validation_error"]
 
 
 def test_retry_cap(tmp_path):
-    path, row, client = run(tmp_path, ["{", APIError("offline"), "{}"])
+    path, row, client = run(tmp_path, ["{", APIError("offline"), '{"archetype":"invalid"}'])
     assert path is None and not row["passed"] and not row["first_pass_success"]
     assert row["attempts"] == client.complete.call_count == 3
     assert row["failure_categories"] == ["json_parse_error","api_error","schema_validation_error"]
@@ -317,9 +319,8 @@ def test_chat_refine_post_repairs_setting(tmp_path, monkeypatch, recover):
     local.write_text(json.dumps(cfg))
     cfg["theme"]["setting"] = "Compare the speakeasy ledger with the witness account."
     client = Mock(model="test")
-    client.complete.side_effect = ["{}", "```json\n"+json.dumps(cfg)+"\n```"] if recover else ["{}"]*3
-    if recover:
-        client.complete.side_effect = ["{}", json.dumps(cfg), *[(ARCADE/game/f"source/level{tier}.json").read_text() for tier in (2,3)]]
+    invalid = json.dumps({"archetype": "invalid"})
+    client.complete.side_effect = [invalid, json.dumps(cfg)] if recover else [invalid]*3
     monkeypatch.setattr(server, "ROOT", tmp_path)
     monkeypatch.setattr(server, "catalog", lambda: [dict(game=game, levels={1:path})])
     monkeypatch.setattr(server, "LLMClient", lambda: client)
@@ -335,7 +336,7 @@ def test_chat_refine_post_repairs_setting(tmp_path, monkeypatch, recover):
     status, result = handler.respond.call_args.args
     assert result["ok"] is recover
     messages = client.complete.call_args_list[0].args[0]
-    assert any("'mechanics' is a required property" in m["content"] for m in messages)
+    assert any("schema_validation_error" in m["content"] for m in messages)
     if recover:
         assert status == 200 and result["config"]["environment"]["sceneType"] == "noir_street"
         assert {key:result["config"][key] for key in cfg} == cfg
@@ -531,9 +532,9 @@ def test_llm_cannot_supply_unowned_background_path(tmp_path):
     corrected = default("Feature-Classifier")
     corrected["theme"]["backgroundSprite"] = "assets/invented.png"
     path,row,_ = run(tmp_path,[json.dumps(cfg),json.dumps(corrected)])
-    assert row["attempts"] == 2
+    assert row["attempts"] == 1
     theme = json.loads(path.read_text())["theme"]
-    assert "backgroundSprite" not in theme and theme["environment"]["preset"] == "space-station"
+    assert "backgroundSprite" not in theme and theme["environment"]["setting_name"]
 
 
 def test_optional_characters_use_procedural_scene(tmp_path, monkeypatch):
@@ -976,7 +977,7 @@ def test_generate_post_normalizes_wrapped_replies_before_validation(tmp_path, mo
     levels[1]["controls"] = {"labels": {"begin": "Start the second survey"}}
     response = {"game": {"ui": {"theme": {"guide": "Wildlife guide"}}, "levels": levels}}
     client = Mock(model="test")
-    client.complete.side_effect = ["{}"]*(attempt-1) + [json.dumps(response)]
+    client.complete.side_effect = ['{"archetype":"invalid"}']*(attempt-1) + [json.dumps(response)]
     monkeypatch.setattr(server, "ROOT", tmp_path)
     monkeypatch.setattr(server, "LLMClient", lambda: client)
     body = json.dumps({"game": game, "topic": "Wildlife", "theme": "Wildlife reserve"}).encode()
@@ -1365,11 +1366,51 @@ def test_empty_gateway_keeps_domain_identity_and_mechanics_without_images(tmp_pa
         assert labels[:len(names)] == names
         assert cli.validate(ARCADE/game/"source", game, result, level) is None
         if game not in ("Feature-Classifier", "Signal-Sorter") and level == 1:
-            stock = default(game)
-            assert result["mechanics"] == stock["mechanics"]
-            assert theme["tutorial"] == stock["theme"]["tutorial"]
+            field, counts = cli.KNOBS[game]
+            assert len(result["mechanics"][field]) == counts[0]
+            assert theme["tutorial"] != default(game)["theme"]["tutorial"]
+            assert any(term in theme["tutorial"] for term in [theme["environment"]["setting_name"], *names])
         assert "Space Lab" not in path.read_text() and ".png" not in path.read_text()
         assert set(json.loads(path.with_suffix(".meta.json").read_text())["asset_providers"].values()) == {"procedural"}
     assert client.complete.call_count == 3
     send.assert_not_called()
     assert "402" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("game", ARCHETYPES)
+@pytest.mark.parametrize("bundled", [False, True])
+def test_schema_metadata_and_missing_sections_normalize_before_first_validation(tmp_path, game, bundled):
+    request = 'Set it in a marbling atelier. Title: "Ink Study". Use a planks deck.'
+    partial = {"$ref": "urn:untrusted", "theme": ["invalid"] if bundled else None,
+               "mechanics": {"$ref": "#/$defs/mechanics"}, "titleScreen": None,
+               "environment": {"$schema": "bad", "weather": {"type": {"$ref": "bad"}},
+                               "platform": {"material": {"name": "marbled wood", "$defs": {"x": {}}}}}}
+    if bundled:
+        reply = {"game": {"levels": [partial], "$comment": "schema wrapper"}}
+    else:
+        del partial["theme"]
+        del partial["mechanics"]
+        reply = partial
+    client = Mock(model="test")
+    client.complete.return_value = json.dumps(reply)
+    path = generate(client, game, "Material study", request, 1, root=tmp_path, log=tmp_path/"log",
+                    bundle={} if bundled else None, raise_on_failure=True)
+    cfg = json.loads(path.read_text())
+    assert client.complete.call_count == 1
+    assert not any(key in path.read_text() for key in ('"$ref"', '"$defs"', '"$schema"'))
+    assert cfg["theme"]["title"] == cfg["titleScreen"]["catchyTitle"] == "Ink Study"
+    assert cfg["levels"] == [1] and isinstance(cfg["mechanics"], dict)
+    assert cfg["environment"]["platform"]["material"]["name"] == "marbled wood"
+    assert cli.validate(ARCADE/game/"source", game, cfg, 1) is None
+
+
+def test_missing_mechanics_take_explicit_prompt_parameters(tmp_path):
+    client = Mock(model="test")
+    client.complete.return_value = '{"$ref":"do-not-resolve"}'
+    cfg = json.loads(generate(client, "Neighborhood-Vote", "Distance",
+                              'Set it in a marbling atelier. Groups: Ink and Wax. Target: 32. k: 1.',
+                              2, root=tmp_path, log=tmp_path/"log").read_text())
+    assert cfg["mechanics"]["target"] == 32
+    assert cfg["mechanics"]["k"] == 1
+    assert list(cfg["theme"]["classLabels"].values()) == ["Ink", "Wax"]
+    assert cfg["environment"]["fixtures"] == {"checkpoint": "survey", "choice": "neighbor"}

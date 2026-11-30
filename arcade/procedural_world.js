@@ -15,7 +15,7 @@ const ProceduralWorld = (() => {
       env.sceneType ? 'industrial_lab' : Object.keys(themes).find(key => themes[key][0].test(clues)) || 'industrial_lab';
     const platform={...env.platform};
     const material=platform.material || room.floor_style;
-    platform.pattern=platform.pattern || material?.pattern || materials[material?.name || material] || themes[sceneType][1];
+    platform.pattern=env.surfacePattern || platform.pattern || material?.pattern || materials[material?.name || material] || themes[sceneType][1];
     const colors=palette({...env,sceneType});
     platform.deckFill ??= (env.sceneType||env.palette?null:room.primary_color||t.palette?.floor) || colors.horizonSecondary;
     platform.gridLine ??= (env.sceneType||env.palette?null:room.secondary_color||t.palette?.stripe) || colors.horizonPrimary;
@@ -209,7 +209,8 @@ const ProceduralWorld = (() => {
     const gradient=ctx.createLinearGradient(0,0,0,h*.76);
     gradient.addColorStop(0,p.skyTop);gradient.addColorStop(1,p.skyBottom);
     rect(ctx,gradient,0,0,w,h);
-    (scenes[env.sceneType]||lab)(ctx,w,h,p);
+    const horizon=geometry(w,h,env).y;
+    (scenes[env.sceneType]||lab)(ctx,w,env.layoutStyle?round(h*.72+horizon*.8):h,p);
   }
   function atmosphere(ctx,w,h,env,p,ms){
     const t=ms/1000;
@@ -236,14 +237,19 @@ const ProceduralWorld = (() => {
     tiles:'tiles',lab_tile:'tiles',circuit:'circuit',organic:'organic',bricks:'bricks'};
   function patternFor(env){
     const platform=env.platform||{},mat=platform.material;
-    return platform.pattern || mat?.pattern || materials[mat?.name||mat] || (themes[env.sceneType]||themes.industrial_lab)[1];
+    return env.surfacePattern || platform.pattern || mat?.pattern || materials[mat?.name||mat] || (themes[env.sceneType]||themes.industrial_lab)[1];
   }
   // A rectangular collision plane is inscribed inside the chamfered perimeter.
   function geometry(w,h,env){
     const ratios={compact:[.76,.62],balanced:[.72,.59],panoramic:[.68,.56]};
-    const [rw,rh]=ratios[env.platform?.sceneryLayout]||ratios.balanced;
+    const [baseW,baseH]=ratios[env.platform?.sceneryLayout]||ratios.balanced;
+    const framing={bays:[1,.99],branches:[1.18,1.13],bench:[1.1,.92],tribunal:[1.02,1.07],
+      stacks:[1.13,1.12],workbench:[1.16,.98],field:[1,1.16]};
+    const [horizontal,vertical]=framing[env.layoutStyle]||[1,1];
+    const rw=baseW*horizontal,rh=baseH*vertical;
     const x=round(w*(1-rw)/2),width=Math.max(1,w-2*x),height=Math.max(1,round(h*rh)),y=round(h*.93)-height;
-    const cut=Math.max(0,Math.min(9,Math.floor(width/12),Math.floor(height/10)));
+    const bevel={bench:3,tribunal:6,stacks:2,workbench:4,field:17,branches:12,bays:9};
+    const cut=Math.max(0,Math.min(bevel[env.layoutStyle]??9,Math.floor(width/12),Math.floor(height/8)));
     const inset=Math.min(Math.ceil(cut/2)+2,Math.floor((Math.min(width,height)-1)/2));
     return {x,y,width,height,cut,interior:{x:x+inset,y:y+inset,width:width-2*inset,height:height-2*inset}};
   }
@@ -253,6 +259,33 @@ const ProceduralWorld = (() => {
   function getDeckBounds(width,height,env={}){
     const [w,h]=bufferSize(width,height),b=geometry(w,h,env).interior;
     return {x:b.x*width/w,y:b.y*height/h,width:b.width*width/w,height:b.height*height/h};
+  }
+  // All simulated coordinates use this inset plane, including pointer inversion.
+  // Reserve space above a character's feet for artwork and below for its shadow.
+  function playPlane(bounds){
+    const side=Math.min(29,bounds.width*.16),top=Math.min(52,bounds.height*.48);
+    const bottom=Math.min(12,bounds.height*.12);
+    return {x:bounds.x+side,y:bounds.y+top,width:bounds.width-2*side,height:bounds.height-top-bottom};
+  }
+  function stationPoint(style,world,count,index){
+    const {leftTarget:left,rightTarget:right}=world.structures;
+    const base=index%2?right:left;
+    if(index<2)return base;
+    const row=Math.floor(index/2),rows=Math.ceil(count/2);
+    let x=base.x,y=base.y;
+    if(style==='field'){
+      const angle=(index-2)*Math.PI*2/Math.max(3,count-2);
+      x=.5+.39*Math.cos(angle);y=.55+.4*Math.sin(angle);
+    }else if(style==='workbench'){
+      x=.12+.76*(index-2)/Math.max(1,count-3);y=.41;
+    }else if(style==='tribunal'){
+      x=.48+.4*(index-2)/Math.max(1,count-3);y=.78;
+    }else{
+      y=.28+row*.65/Math.max(1,rows-1);
+    }
+    const point={x:Math.max(.03,Math.min(.97,x)),y:Math.max(.05,Math.min(.95,y))};
+    if(world.grid?.[Math.floor(point.y*12)]?.[Math.floor(point.x*20)]==='#')point.x+=point.x<.5?.06:-.06;
+    return point;
   }
   function face(ctx,color,x,y,w,h,cut){
     polygon(ctx,color,[[x+cut,y],[x+w-cut,y],[x+w,y+cut],[x+w,y+h-cut],[x+w-cut,y+h],[x+cut,y+h],[x,y+h-cut],[x,y+cut]]);
@@ -304,7 +337,8 @@ const ProceduralWorld = (() => {
     const line=platform.groutColor||mat.accentColor||platform.gridLine||p.horizonPrimary;
     const edge=platform.borderAccent||p.accentGlow,depth=Math.max(2,round(h*.018));
     // Footings extend beneath the apron into the foreground.
-    for(const position of [.09,.28,.72,.91]){
+    const supports={bench:[.05,.95],workbench:[.14,.86],field:[.2,.8],tribunal:[.1,.42,.58,.9]};
+    for(const position of supports[env.layoutStyle]||[.09,.28,.72,.91]){
       const foot=x+width*position;
       polygon(ctx,'#162831',[[foot,y+height-2],[foot+9,y+height-2],[foot+6,h],[foot+1,h]]);
       rect(ctx,line,foot+1,y+height+depth,2,h-y-height-depth);
@@ -319,11 +353,35 @@ const ProceduralWorld = (() => {
     ctx.clip();
     rect(ctx,fill,x,y,width,height);
     ctx.globalAlpha=.54;surface(ctx,b,env,fill,line);ctx.restore();
-    for(let px=x+cut+3;px<x+width-cut;px+=14){
-      rect(ctx,'#0a1e28',px,y-6,3,8);rect(ctx,line,px,y-6,1,6);
+    const back=y-2,span=width-2*cut;
+    if(env.layoutStyle==='field'){
+      for(let px=x+cut;px<x+width-cut;px+=27){
+        rect(ctx,line,px,back-3,2,6);rect(ctx,edge,px,back-3,2,1);
+      }
+    }else if(env.layoutStyle==='tribunal'){
+      for(let i=0;i<3;i++){
+        const inset=cut+3+i*5;
+        rect(ctx,line,x+inset,back-2*i-2,width-2*inset,2);
+      }
+    }else if(env.layoutStyle==='stacks'){
+      for(const px of [x+3,x+width-6]){
+        rect(ctx,line,px,y+cut,3,height-2*cut);
+        for(let py=y+cut;py<y+height-cut;py+=15)rect(ctx,edge,px,py,3,2);
+      }
+    }else if(env.layoutStyle==='workbench'||env.layoutStyle==='bench'){
+      rect(ctx,line,x+cut,back,span,2);
+      const divisions=env.layoutStyle==='workbench'?3:5;
+      for(let i=0;i<divisions;i++){
+        const section=span/divisions,front=y+height;
+        rect(ctx,line,x+cut+i*section+2,front,section-4,depth+1);
+        rect(ctx,edge,x+cut+(i+.5)*section-3,front+1,6,1);
+      }
+    }else{
+      for(let px=x+cut+3;px<x+width-cut;px+=14){
+        rect(ctx,'#0a1e28',px,y-6,3,8);rect(ctx,line,px,y-6,1,6);
+      }
+      rect(ctx,line,x+cut,y-6,span,2);rect(ctx,edge,x+cut,y-7,span,1);
     }
-    rect(ctx,line,x+cut,y-6,width-2*cut,2);
-    rect(ctx,edge,x+cut,y-7,width-2*cut,1);
     for(let px=x+cut+4;px<x+width-cut;px+=24)rect(ctx,edge,px,y+height,4,1);
   }
   function createRenderer(width,height,env={},makeCanvas=()=>document.createElement('canvas')){
@@ -340,6 +398,6 @@ const ProceduralWorld = (() => {
       ctx.drawImage(sky,0,0);atmosphere(ctx,w,h,env,p,ms);ctx.drawImage(deck,0,0);ctx.restore();
     }};
   }
-  return {environment,patternFor,getDeckBounds,createRenderer};
+  return {environment,patternFor,stationPoint,playPlane,getDeckBounds,createRenderer};
 })();
 if(typeof module!=='undefined')module.exports=ProceduralWorld;

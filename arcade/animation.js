@@ -297,8 +297,8 @@ const ArcadeHUD = {
     const motion=typeof module==='undefined'?ArcadeWorld:require('./world');
     const members=[],counts=[];
     return {
-      add(actor,side,correct,now,x,y){
-        const index=counts[side]||0,z=motion.zone(world,side);
+      add(actor,side,correct,now,x,y,destination){
+        const index=counts[side]||0,z=destination||motion.zone(world,side);
         counts[side]=index+1;
         const approach=motion.route({x,y},z,world);
         const place={x:z.x+(index%5-2)*.022,y:z.y+z.height/2+.06+Math.floor(index/5)*.04};
@@ -316,7 +316,7 @@ const ArcadeHUD = {
           const trails=motion.trail(member.approach,age);
           if(sinceContact>=0)trails.push(...motion.trail(member.formation,sinceContact));
           return {...member,...motion.position(path,elapsed),trails,sinceContact,walking,age,
-            size:84-60*Math.min(1,age/(member.approach.duration+member.formation.duration||1))};
+            size:36};
         });
         return {actors,arrived};
       }

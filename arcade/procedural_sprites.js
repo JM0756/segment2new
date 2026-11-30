@@ -21,6 +21,15 @@ const ProceduralSprites = (() => {
     rect(c,highlight,x+3,y+1,w-6,2);rect(c,highlight,x+1,y+3,2,h-7);
     rect(c,dark,x+3,y+h-4,w-6,2);
   }
+  function housing(c,form,finish,accent){
+    if(form==='round'||form==='orb'){
+      shape(c,steel,[[-19,-8],[-15,-22],[-5,-28],[8,-28],[18,-21],[21,-8]]);
+      rect(c,accent,-5,-27,12,2);
+    }else if(form==='stack'||form==='tower'){
+      plate(c,-11,-32,23,24,steel);
+    }
+    if(finish==='striped')for(let i=0;i<3;i++)rect(c,accent,-16+i*6,-10,3,7);
+  }
   function shadow(c,w){
     rect(c,'#09122070',-w/2+2,0,w,5);rect(c,'#09122040',-w/2+5,5,w-6,2);
   }
@@ -46,9 +55,9 @@ const ProceduralSprites = (() => {
       rect(c,color,x+i,Math.min(last,next),1,Math.abs(last-next)+1);last=next;
     }
   }
-  function drawTerminalConsole(c,x,y,{accent=teal,now=0,band,side=0,active=false,icon}={}){
+  function drawTerminalConsole(c,x,y,{accent=teal,now=0,band,side=0,active=false,icon,shape:form,visualStyle}={}){
     sprite(c,x,y,()=>{
-      shadow(c,42);
+      shadow(c,42);housing(c,form,visualStyle,accent);
       plate(c,-22,-10,44,15,steel);
       rect(c,ink,-18,1,8,4);rect(c,ink,10,1,8,4);
       shape(c,ink,[[-20,-10],[-16,-29],[14,-29],[20,-12],[19,-5],[-18,-5]]);
@@ -59,7 +68,7 @@ const ProceduralSprites = (() => {
       else{
         if(icon){
           const frame=Math.min(icon.naturalHeight,icon.naturalWidth);
-          c.drawImage(icon,0,0,frame,frame,-10,-23,10,9);
+          c.drawImage(icon,0,0,frame,frame,-14,-37,28,28);
         }else glyph(c,side%2?['.#.','###','.#.']:['###','#.#','###'],-8,-21,accent);
         rect(c,steel,-2,-20,10,2);rect(c,accent,-2,-20,active?10:5,2);
         rect(c,edge,-2,-17,6,1);
@@ -69,9 +78,9 @@ const ProceduralSprites = (() => {
       beacon(c,18,-21,active?light:accent,now);
     });
   }
-  function drawEmitterTower(c,x,y,{accent=teal,now=0}={}){
+  function drawEmitterTower(c,x,y,{accent=teal,now=0,shape:form,visualStyle}={}){
     sprite(c,x,y,()=>{
-      shadow(c,32);plate(c,-18,-7,36,12,steel);
+      shadow(c,32);housing(c,form,visualStyle,accent);plate(c,-18,-7,36,12,steel);
       plate(c,-12,-16,24,13,dark);plate(c,-8,-24,16,12,steel);
       rect(c,ink,-3,-36,6,16);rect(c,edge,-1,-36,2,16);
       for(const [span,top] of [[16,-24],[12,-29],[8,-33]]){
@@ -81,9 +90,9 @@ const ProceduralSprites = (() => {
       beacon(c,0,-37,accent,now);
     });
   }
-  function drawScannerPad(c,x,y,{accent=teal,now=0,active=false}={}){
+  function drawScannerPad(c,x,y,{accent=teal,now=0,active=false,shape:form,visualStyle}={}){
     sprite(c,x,y,()=>{
-      shadow(c,42);plate(c,-23,-12,46,17,steel);
+      shadow(c,42);housing(c,form,visualStyle,accent);plate(c,-23,-12,46,17,steel);
       plate(c,-18,-10,36,11,dark,ink);
       for(const sx of [-1,1])for(const top of [-13,-2]){
         const left=sx<0?-22:15;
@@ -93,16 +102,21 @@ const ProceduralSprites = (() => {
       rect(c,active?light:accent,-14,-8+Math.floor(now/110)%6,28,2);
     });
   }
-  function drawControlStation(c,x,y,{accent=teal,now=0,kind='desk',value=.5}={}){
+  function drawControlStation(c,x,y,{accent=teal,now=0,kind='desk',value=.5,shape:form,visualStyle}={}){
     sprite(c,x,y,()=>{
-      shadow(c,38);plate(c,-16,-12,32,16,dark);
+      shadow(c,38);housing(c,form,visualStyle,accent);plate(c,-16,-12,32,16,dark);
       plate(c,-21,-22,42,18,steel);
-      if(kind==='threshold'){
+      if(kind==='gauge'||kind==='threshold'){
         plate(c,-15,-21,20,15,dark);
         const angle=-2.8+clamp(value,0,1)*2.45;
         shape(c,amber,[[-7,-12],[-4,-11],[-6+8*Math.cos(angle),-12+8*Math.sin(angle)]]);
         for(let i=0;i<3;i++)rect(c,i===2?amber:accent,9,-18+i*4,5,2);
-      }else if(kind==='reward'){
+      }else if(kind==='survey'||kind==='neighbors'){
+        rect(c,accent,-1,-30,2,17);beacon(c,0,-29,accent,now);
+        for(const dx of [-11,10])rect(c,edge,dx,-18,3,4);
+      }else if(kind==='catalog'||kind==='retrieval'){
+        for(let i=0;i<3;i++)plate(c,-15,-28+i*8,30,7,dark,accent);
+      }else if(kind==='mixer'||kind==='reward'){
         for(let i=0;i<3;i++){
           rect(c,ink,-13+i*10,-19,3,10);rect(c,i===1?amber:accent,-15+i*10,-17+(i*2)%5,7,4);
         }
@@ -113,18 +127,18 @@ const ProceduralSprites = (() => {
       }
     });
   }
-  function switchBody(c,accent,pressed){
-    shadow(c,26);plate(c,-15,-11,30,16,steel,accent);plate(c,-11,-13+pressed,22,13,dark);
+  function switchBody(c,accent,pressed,form,finish){
+    shadow(c,26);housing(c,form,finish,accent);plate(c,-15,-11,30,16,steel,accent);plate(c,-11,-13+pressed,22,13,dark);
   }
-  function drawSwitchPad(c,x,y,{accent=teal,state=0,pressed=false,active=false}={}){
+  function drawSwitchPad(c,x,y,{accent=teal,state=0,pressed=false,active=false,shape:form,visualStyle}={}){
     sprite(c,x,y,()=>{
-      const dy=pressed?2:0;switchBody(c,active?light:accent,dy);
+      const dy=pressed?2:0;switchBody(c,active?light:accent,dy,form,visualStyle);
       glyph(c,arrows[state]||arrows[0],-5,-12+dy,active?light:accent,2);
     });
   }
-  function drawFilterNode(c,x,y,{accent=teal,state=0,pressed=false,active=false,id='FLT'}={}){
+  function drawFilterNode(c,x,y,{accent=teal,state=0,pressed=false,active=false,id='FLT',shape:form,visualStyle}={}){
     sprite(c,x,y,()=>{
-      const dy=pressed?2:0;switchBody(c,active?light:accent,dy);
+      const dy=pressed?2:0;switchBody(c,active?light:accent,dy,form,visualStyle);
       const color=state?accent:edge;
       glyph(c,id==='INV'?['#...#','.###.','..#..','.###.','#...#']:['#####','.###.','..#..','..#..','..##.'],-5,-12+dy,color,2);
       rect(c,state?teal:amber,9,-5,3,2);
@@ -180,7 +194,9 @@ const ProceduralSprites = (() => {
   }
   function propKind(item,scene){
     const descriptor=item.kind||item.style;
-    const name=[item.name,item.role,descriptor?.name,typeof descriptor==='string'?descriptor:''].join(' ');
+    const silhouette=item.shape||item.visualStyle;
+    if(['planter','coral','barrel','crate','relay','barrier'].includes(silhouette))return silhouette;
+    const name=[silhouette,item.name,item.role,descriptor?.name,typeof descriptor==='string'?descriptor:''].join(' ');
     if(/planter|plant|fern|tree|foliage/i.test(name))return 'planter';
     if(/coral|reef|anemone/i.test(name))return 'coral';
     if(/barrel|cask|drum/i.test(name))return 'barrel';
@@ -246,17 +262,19 @@ const ProceduralSprites = (() => {
       wave(c,-8,0,16,3,band,dirty,now,dirty?amber:accent);
     });
   }
-  function drawSpecimenFallback(c,x,y,{name='',sceneType,archetype,accent=teal,now=0,size=30}={}){
+  function drawSpecimenFallback(c,x,y,{name='',shape:form,visualStyle,role,sceneType,archetype,accent=teal,now=0,size=30}={}){
     sprite(c,x,y,()=>{
       const scale=Math.max(.3,size/30);c.scale(scale,scale);c.translate(0,snap(Math.sin(now*.004)));
-      if(/\b(crew|pilot|technician|ranger|scientist|courier|worker)s?\b/i.test(name)){
+      if(!form && /\b(crew|pilot|technician|ranger|scientist|courier|worker)s?\b/i.test(name)){
         c.scale(.78,.78);drawHandlerAvatar(c,0,0,{accent,now});return;
       }
-      const kind=/fern|plant|flower|sapling|fruit|apple|pear/i.test(name)?'plant':
+      const inferred=/fern|plant|flower|sapling|fruit|apple|pear/i.test(name)?'plant':
         /mimic|bot|android|clockwork|drone/i.test(name)?'bot':
         /fish|marine|jelly|squid|ray|whale/i.test(name)?'marine':
         /document|report|record|page|memo/i.test(name)||['audit','retrieval'].includes(archetype)?'document':
         /core|data|chip|sample/i.test(name)?'core':({conservatory:'plant',abyssal_reef:'marine'}[sceneType]||'core');
+      const kind=({leaf:'plant',orb:'core',cube:'bot',page:'document',fin:'marine'})[form]||inferred;
+      if(visualStyle==='striped'||role==='marker')plate(c,-12,-5,24,8,dark,accent);
       if(kind==='plant'){
         plate(c,-7,-7,14,8,copper);rect(c,'#51876b',-1,-22,3,16);
         for(const [dx,dy] of [[-9,-22],[2,-26],[-11,-16],[3,-19]]){
@@ -280,23 +298,60 @@ const ProceduralSprites = (() => {
       }
     });
   }
-  // Try below the anchor first, then beside it. Occupied rectangles contain
-  // machine footprints and badges already placed during this frame.
-  function drawWorldLabel(c,x,y,label,bounds,occupied=[],maxWidth=140){
-    c.save();c.imageSmoothingEnabled=false;c.font='bold 11px monospace';c.textAlign='center';c.textBaseline='middle';
+  function drawChoice(c,x,y,{role,name,accent=teal,shape:form,visualStyle,now=0,side=0,icon}){
+    sprite(c,x,y,()=>{
+      shadow(c,36);housing(c,form,visualStyle,accent);
+      if(role==='dial'){
+        plate(c,-16,-10,32,15,steel);
+        shape(c,ink,[[-13,-10],[-10,-23],[1,-29],[12,-21],[14,-11]]);
+        shape(c,accent,[[-9,-12],[-6,-20],[1,-24],[9,-19],[10,-12]]);
+        segment(c,0,-13,side?7:-6,-20,dark,3);
+      }else if(role==='document'||role==='verdict-tray'){
+        plate(c,-18,-8,36,13,steel);
+        const lift=role==='document'?10:0;
+        for(let i=0;i<3;i++)plate(c,-12+i,-11-lift-i*2,23,11+lift,i===2?light:edge);
+        for(let i=0;i<3;i++)rect(c,dark,-7,-14-lift+i*3,14-i*3,1);
+      }else if(role==='weight'){
+        for(let i=0;i<3;i++)plate(c,-18+i*12,-10-i*5,11,15+i*5,i===1?accent:steel);
+      }else if(role==='neighbor'){
+        plate(c,-11,-4,22,8,steel);
+        rect(c,edge,-2,-28,4,24);shape(c,accent,[[2,-29],[16,-24],[2,-18]]);
+      }else if(role==='class-bay'){
+        plate(c,-23,-7,46,13,dark,accent);
+        for(const dx of [-21,16])plate(c,dx,-21,6,19,steel);
+        if(icon){
+          const frame=Math.min(icon.naturalWidth,icon.naturalHeight);
+          c.drawImage(icon,0,0,frame,frame,-15,-33,30,30);
+        }else drawSpecimenFallback(c,0,-3,{name,accent,size:28,now});
+      }
+      if(form==='round'||form==='orb')beacon(c,14,-17,accent,now);
+      if(visualStyle==='striped'||form==='stack')for(let i=0;i<3;i++)rect(c,accent,-11+i*7,1,4,2);
+    });
+  }
+
+  function drawWorldLabel(c,x,y,label,bounds,occupied=[],maxWidth=Infinity){
+    const text=String(label??'').trim().replace(/\s+/g,' ');
     const left=Math.ceil(bounds.x||0),top=Math.ceil(bounds.y||0),right=Math.floor((bounds.x||0)+bounds.width);
-    const bottom=Math.floor((bounds.y||0)+bounds.height),height=15,limit=Math.min(maxWidth,right-left);
-    let text=String(label??'').split(' — ')[0].replace(/\s+/g,' ').trim();
-    const fits=value=>value.length<=22 && c.measureText(value).width+10<=limit;
-    if(!fits(text)){
-      // Keep the identifying suffix of names such as "Deep Sky Signal Array Alpha".
-      const words=text.split(' '),tail=words.length>1?' '+words.pop():'';
-      let head=words.join(' '),suffix=fits('…'+tail)?tail:'';
-      while(head && !fits(head+'…'+suffix))head=head.slice(0,-1);
-      text=head.trimEnd()+'…'+suffix;
+    const bottom=Math.floor((bounds.y||0)+bounds.height),available=right-left;
+    if(!text||available<12||bottom-top<13)return null;
+    c.save();c.imageSmoothingEnabled=false;c.textAlign='center';c.textBaseline='middle';
+    let font=11;c.font='bold 11px monospace';
+    const measure=line=>c.measureText(line).width;
+    const preferred=Math.min(available,Math.max(64,maxWidth));
+    let lines=[text];
+    if(measure(text)+10>preferred){
+      const words=text.split(' ');
+      let best=Infinity;
+      for(let i=1;i<words.length;i++){
+        const candidate=[words.slice(0,i).join(' '),words.slice(i).join(' ')];
+        const longest=Math.max(...candidate.map(measure));
+        if(longest<best){lines=candidate;best=longest;}
+      }
     }
-    if(!text || !fits(text) || bottom-top<height){c.restore();return null;}
-    const width=Math.ceil(c.measureText(text).width)+10;
+    if(lines.length*13+3>bottom-top)lines=[text];
+    if(Math.max(...lines.map(measure))+10>available){font=10;c.font='bold 10px monospace';}
+    const lineHeight=font+1,height=Math.min(bottom-top,lines.length*lineHeight+3);
+    const width=Math.min(available,Math.ceil(Math.max(...lines.map(measure)))+10);
     function candidate(cx,cy){
       return {x:clamp(snap(cx-width/2),left,right-width),y:clamp(snap(cy),top,bottom-height),width,height};
     }
@@ -306,17 +361,24 @@ const ProceduralSprites = (() => {
         yield [x,y+offset];yield [x,y-offset];yield [x+width/2+23,y+offset];yield [x-width/2-23,y+offset];
       }
     }
-    for(const [cx,cy] of positions()){
+    let box,least=Infinity;
+    function consider(cx,cy){
       const b=candidate(cx,cy);
-      if(occupied.some(o=>b.x<o.x+o.width+1 && b.x+b.width+1>o.x && b.y<o.y+o.height+1 && b.y+b.height+1>o.y))continue;
-      rect(c,'#101b29e8',b.x+2,b.y,width-4,height);
-      rect(c,'#101b29e8',b.x,b.y+2,width,height-4);
-      c.fillStyle='#eff6eb';c.fillText(text,snap(b.x+width/2),b.y+7);
-      occupied.push(b);c.restore();return b;
+      const overlap=occupied.reduce((area,o)=>area+
+        Math.max(0,Math.min(b.x+width,o.x+o.width+1)-Math.max(b.x,o.x-1))*
+        Math.max(0,Math.min(b.y+height,o.y+o.height+1)-Math.max(b.y,o.y-1)),0);
+      if(overlap<least){box=b;least=overlap;}
     }
-    c.restore();return null;
+    for(const [cx,cy] of positions()){consider(cx,cy);if(!least)break;}
+    for(let cy=top;least&&cy<=bottom-height;cy+=lineHeight)
+      for(let cx=left+width/2;least&&cx<=right-width/2;cx+=12)consider(cx,cy);
+    rect(c,'#101b29e8',box.x+2,box.y,width-4,height);
+    rect(c,'#101b29e8',box.x,box.y+2,width,height-4);
+    c.fillStyle='#eff6eb';
+    lines.forEach((line,i)=>c.fillText(line,snap(box.x+width/2),box.y+2+font/2+i*lineHeight,width-10));
+    occupied.push(box);c.restore();return box;
   }
-  return {drawTerminalConsole,drawEmitterTower,drawScannerPad,drawControlStation,drawSwitchPad,drawFilterNode,drawGroundSink,
+  return {drawChoice,drawTerminalConsole,drawEmitterTower,drawScannerPad,drawControlStation,drawSwitchPad,drawFilterNode,drawGroundSink,
     drawVentGrate,drawPropObstacle,drawHandlerAvatar,drawSignalPulse,drawSpecimenFallback,drawWorldLabel,drawConduit};
 })();
 if(typeof module!=='undefined')module.exports=ProceduralSprites;

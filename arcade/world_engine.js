@@ -4,16 +4,19 @@ const WorldEngine = (() => {
   const keys={S:'entry','?':'checkpoint',L:'leftTarget',R:'rightTarget'};
   const index=p=>Math.floor(p.y*height)*width+Math.floor(p.x*width);
   const center=i=>({x:(i%width+.5)/width,y:(Math.floor(i/width)+.5)/height});
+  function inside(p){
+    return {...p,x:Math.max(.025,Math.min(.975,p.x)),y:Math.max(.045,Math.min(.955,p.y))};
+  }
   function legacyMap(physical,tier){
     const rows=Array.from({length:height},()=>Array(width).fill('.'));
     if(tier===3)for(let x=7;x<13;x++)rows[6][x]='~';
-    for(const o of physical.obstacles)rows[Math.floor(o.y*height)][Math.floor(o.x*width)]='#';
+    for(const o of physical.obstacles)rows[Math.floor(inside(o).y*height)][Math.floor(inside(o).x*width)]='#';
     for(const [symbol,key] of Object.entries(keys)){
-      const p=physical.structures[key];rows[Math.floor(p.y*height)][Math.floor(p.x*width)]=symbol;
+      const p=inside(physical.structures[key]);rows[Math.floor(p.y*height)][Math.floor(p.x*width)]=symbol;
     }
     return rows.map(r=>r.join(''));
   }
-  function project(rows,physical,background=false,tier=1,solidCount){
+  function project(rows,physical,background=false,tier=1,solidCount,plan){
     const structures={...physical.structures},obstacles=[];
     // Older saves may contain dense walls. Retain at most two solid perimeter props.
     rows=rows.map(row=>Array.from(row));
@@ -21,8 +24,14 @@ const WorldEngine = (() => {
     rows.forEach((row,y)=>row.forEach((tile,x)=>{
       if(tile==='#'){cells.push([x,y]);rows[y][x]='.';}
     }));
-    // Use identical task landmarks even for older or generated maps with custom coordinates.
-    const anchors={S:[10,2],'?':[10,6],L:[4,6],R:[15,6]};
+    const anchors={};
+    const legacy={entry:[.5,.22],checkpoint:[.5,.5],leftTarget:[.24,.48],rightTarget:[.76,.48]};
+    for(const [tile,key] of Object.entries(keys)){
+      const p=structures[key],base=legacy[key],anchor=plan?.anchors?.[key]||base;
+      const placed=inside(p.x===base[0] && p.y===base[1]?{x:anchor[0],y:anchor[1]}:p);
+      anchors[tile]=[Math.floor(placed.x*width),Math.floor(placed.y*height)];
+      structures[key]={...p,...placed};
+    }
     rows.forEach(row=>row.forEach((tile,x)=>{if(keys[tile])row[x]='.';}));
     const landmarks=Object.values(anchors);
     for(const [tile,[x,y]] of Object.entries(anchors))rows[y][x]=tile;
@@ -47,7 +56,7 @@ const WorldEngine = (() => {
     rows=rows.map(r=>r.join(''));
     rows.forEach((row,y)=>Array.from(row).forEach((tile,x)=>{
       const point=center(y*width+x);
-      if(keys[tile])structures[keys[tile]]={...structures[keys[tile]],...point};
+
       if(tile==='#'){
         const props=physical.obstacles.length?physical.obstacles:[{...point,kind:'boulder'}];
         const nearest=props.reduce((a,b)=>Math.hypot(a.x-point.x,a.y-point.y)<Math.hypot(b.x-point.x,b.y-point.y)?a:b);
@@ -58,13 +67,15 @@ const WorldEngine = (() => {
     const hazards=vents.slice(0,Math.max(0,tier-1)).map((v,i)=>{
       const item=physical.hazards?.[i],spec=typeof item==='string'?{name:item}:item;
       const dx=spec?.dx??v.dx,dy=spec?.dy??v.dy,norm=Math.hypot(dx,dy);
+      const point=inside({...v,...spec});
       const free=spec?.x!=null&&spec?.y!=null&&[...Object.values(structures),...obstacles].every(p=>
-        Math.abs(p.x-spec.x)>.09||Math.abs(p.y-spec.y)>.12);
-      return {...spec,...v,x:free?spec.x:v.x,y:free?spec.y:v.y,dx:norm?dx/norm:v.dx,dy:norm?dy/norm:v.dy,active:true,length:3.2,width:1.55,pushForce:24};
+        Math.abs(p.x-point.x)>.09||Math.abs(p.y-point.y)>.12);
+      return {...spec,...v,x:free?point.x:v.x,y:free?point.y:v.y,dx:norm?dx/norm:v.dx,dy:norm?dy/norm:v.dy,active:true,length:3.2,width:1.55,pushForce:24};
     });
     return {...physical,hazards,surface:{...physical.surface,speedMultiplier:1,drag:.9},grid:rows,structures,obstacles};
   }
   function path(rows,from,to){
+    from=inside(from);to=inside(to);
     const start=index(from),end=index(to),queue=[start],prior=new Map([[start,-1]]);
     for(let i=0;i<queue.length&&!prior.has(end);i++){
       const cell=queue[i],x=cell%width,y=Math.floor(cell/width);
@@ -109,7 +120,7 @@ const WorldEngine = (() => {
     return true;
   }
   function controller(world,point=world.structures.entry){
-    let x=point.x*width,y=point.y*height,vx=0,vy=0,waypoints=[],pending='',facing=1;
+    let x=inside(point).x*width,y=inside(point).y*height,vx=0,vy=0,waypoints=[],pending='',facing=1;
     const pos=()=>({x:x/width,y:y/height});
     let tethered=false,traced=false,item={...world.structures.checkpoint};
     // Follow the handler's traversed path around corners. Retain only the short
@@ -139,7 +150,7 @@ const WorldEngine = (() => {
     return {pos, specimen:()=>({...item}),get tethered(){return tethered;},get traced(){return traced;},
       inspect(){if(tethered)traced=true;else tethered=true;},
       release,
-      walkTo(point,interaction=''){waypoints=path(world.grid,pos(),point).slice(1);pending=interaction;vx=vy=0;},
+      walkTo(point,interaction=''){waypoints=path(world.grid,pos(),inside(point)).slice(1);pending=interaction;vx=vy=0;},
       step(dx,dy,seconds){
         let contact='',moving=false;
         for(let dt=Math.min(.1,Math.max(0,seconds));dt>1e-8;){
@@ -180,6 +191,6 @@ const WorldEngine = (() => {
     }
     return nearest;
   }
-  return {legacyMap,project,path,surfaceAt,controller,nearby,inFlow,flowPoint};
+  return {inside,legacyMap,project,path,surfaceAt,controller,nearby,inFlow,flowPoint};
 })();
 if(typeof module!=='undefined')module.exports=WorldEngine;

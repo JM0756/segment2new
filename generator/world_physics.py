@@ -73,14 +73,12 @@ def geometry_error(world):
         return a[0]<b[2]+.025 and a[2]+.025>b[0] and a[1]<b[3]+.025 and a[3]+.025>b[1]
     occupied = [box(entry,.08,.08), box(check,2*check["radius"],2*check["radius"])]
     occupied.extend(box(z,z["width"],z["height"]) for z in (structures["leftTarget"],structures["rightTarget"]))
-    if not structures["leftTarget"]["x"] < check["x"] < structures["rightTarget"]["x"] or entry["y"] >= check["y"]:
-        return "Place targets on opposite sides of the checkpoint and the entry above it."
     boxes = occupied + [box(o,o["w"],o["h"]) for o in world["obstacles"]]
     if any(min(b[:2])<.02 or max(b[2:])>.98 for b in boxes):
         return "Map footprints must fit inside the arena."
     if any(meets(b,other) for i,b in enumerate(boxes) for other in boxes[:i]):
         return "Separate structure and obstacle footprints with walking clearance."
-    lane = (min(entry["x"],check["x"])-.045,entry["y"],max(entry["x"],check["x"])+.045,check["y"])
+    lane = (min(entry["x"],check["x"])-.045,min(entry["y"],check["y"]),max(entry["x"],check["x"])+.045,max(entry["y"],check["y"]))
     if any(meets(b,lane) for b in boxes[len(occupied):]):
         return "Keep the entry-to-checkpoint lane clear."
     vents = [box(v,.06,.06) for v in world.get("hazards",[]) if isinstance(v,dict) and "x" in v]

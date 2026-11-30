@@ -16,7 +16,17 @@ function sorterPresentation(data){
         sceneryLayout:'compact',...env.platform}}};
 }
 function createRound(config,stage=1){
-  return buildWave(Math.max(1,stage),config.mechanics.samples,config.mechanics.pace);
+  const round=buildWave(Math.max(1,stage),config.mechanics.samples,config.mechanics.pace);
+  const nodes=config.environment?.fixtures?.nodes||{};
+  round.fixtures={};
+  for(const [id,point] of Object.entries(round.state.points)){
+    const node=nodes[id];
+    if(!node)continue;
+    round.fixtures[id]=node;
+    point[0]=Math.max(.025,Math.min(.975,node.x??point[0]));
+    point[1]=Math.max(.045,Math.min(.955,node.y??point[1]));
+  }
+  return round;
 }
 function waveform(ctx,x,y,w,h,band,dirty,time,color){
   ctx.strokeStyle=color;ctx.beginPath();
@@ -35,8 +45,9 @@ function drawPipeline(ctx,round,w,h,theme,now,target){
   while(s.exits[node]){const dest=round.next(node);active.add(node+'-'+dest);node=dest;}
   const colors=[theme.lowColor,theme.highColor,'#f5baca'];
   for(const [from,dests] of Object.entries(s.exits)){
-    if(!points[from])continue;
+    if(!points[from]||!round.fixtures[from])continue;
     for(const to of dests){
+      if(!round.fixtures[to])continue;
       const [x,y]=points[from],[u,v]=points[to];
       ProceduralSprites.drawConduit(ctx,x*w,y*h,u*w,v*h,{accent:colors[0],now,active:active.has(from+'-'+to)});
     }
@@ -44,21 +55,24 @@ function drawPipeline(ctx,round,w,h,theme,now,target){
   const labels={emit:theme.emitterLabel,low:theme.coreALabel,high:theme.coreBLabel,sink:theme.sinkLabel};
   const occupied=[],badges=[];
   for(const [id,[u,v]] of Object.entries(points)){
+    const node=round.fixtures[id];
+    if(!node)continue;
     const x=u*w,y=v*h;
-    const options={id,accent:id==='sink'?'#ffbd70':colors[Number(id==='high')],now,active:target===id,
+    const options={...node,id,accent:id==='sink'?'#ffbd70':colors[Number(id==='high')],now,active:target===id,
       pressed:s.time-(switchPresses.get(round)?.[id]??-Infinity)<.16,state:s.switches[id]};
     let half=16,height=14;
-    if(id==='emit'){
+    if(node.role==='emitter'){
       ProceduralSprites.drawEmitterTower(ctx,x,y,options);half=18;height=40;
-    }else if(id==='sink'){
+    }else if(node.role==='sink'){
       ProceduralSprites.drawGroundSink(ctx,x,y,options);half=19;
-    }else if(id==='low'||id==='high'){
+    }else if(node.role==='receiver'){
       ProceduralSprites.drawTerminalConsole(ctx,x,y,{...options,band:Number(id==='high')});half=24;height=30;
-    }else if(id==='FLT'||id==='INV')ProceduralSprites.drawFilterNode(ctx,x,y,options);
-    else ProceduralSprites.drawSwitchPad(ctx,x,y,options);
+    }else if(node.role==='filter')ProceduralSprites.drawFilterNode(ctx,x,y,options);
+    else if(node.role==='switch')ProceduralSprites.drawSwitchPad(ctx,x,y,options);
+    else continue;
     const destination={point:{x:u,y:v},action:id in s.switches?'interact':''};
     occupied.push({x:x-half,y:y-height,width:2*half,height:height+7,destination});
-    const label=labels[id]||id+(['FLT','INV'].includes(id)?(options.state?' ON':' OFF'):'');
+    const label=node.label||labels[id]||id+(['FLT','INV'].includes(id)?(options.state?' ON':' OFF'):'');
     badges.push({x,y:y+9,label:(target===id?'[E] ':'')+label,destination});
   }
   for(const p of s.pulses){
@@ -76,7 +90,7 @@ if(typeof module!=='undefined')module.exports={createRound,sorterPresentation};
 
 function pipelineTarget(){
   const pos=pilot.pos(),points=round.state.points;
-  const nodes=Object.keys(round.state.switches).map(id=>({id,x:points[id][0],y:points[id][1]}));
+  const nodes=Object.keys(round.state.switches).filter(id=>round.fixtures[id]).map(id=>({id,x:points[id][0],y:points[id][1]}));
   return WorldEngine.nearby(pos,[...nodes,...world.hazards]);
 }
 function pipelineInteract(){

@@ -74,14 +74,23 @@ test('badges stay within deck bounds, clear nearby hardware and each other, and 
   const {ctx,calls}=surface(),bounds={x:7,y:3,width:230,height:80};
   const machine={x:80,y:48,width:45,height:23},occupied=[machine];
   for(const [x,name] of [[0,'Deep Sky Signal Array Alpha'],[112,'Deep Sky Signal Array Beta'],[260,'Side Bay']]){
+    const first=calls.length;
     const b=sprites.drawWorldLabel(ctx,x,58,name,bounds,occupied,104);
     assert.ok(b);
     assert.ok(b.x>=bounds.x && b.y>=bounds.y && b.x+b.width<=bounds.x+bounds.width && b.y+b.height<=bounds.y+bounds.height);
     for(const other of occupied.slice(0,-1))assert.ok(b.x>=other.x+other.width || b.x+b.width<=other.x ||
       b.y>=other.y+other.height || b.y+b.height<=other.y);
-    const text=calls.filter(c=>c[0]==='text').at(-1)[1];
-    assert.ok(text.length<=22 && ctx.measureText(text).width<=b.width-10);
-    assert.ok(text.endsWith(name.split(' ').at(-1)));
+    const lines=calls.slice(first).filter(c=>c[0]==='text').map(c=>c[1]);
+    assert.equal(lines.join(' '),name);
   }
   assert.equal(sprites.drawWorldLabel(ctx,0,0,'Too small',{width:2,height:2}),null);
+});
+
+test('badges preserve a full unbroken identifier and text on both sides of a dash',()=>{
+  for(const name of ['SpectrophotometerCalibrationReference','East Survey — Extended Reference Station']){
+    const {ctx,calls}=surface(),bounds={width:110,height:48};
+    const box=sprites.drawWorldLabel(ctx,108,46,name,bounds);
+    assert.ok(box.x>=0 && box.x+box.width<=bounds.width && box.y+box.height<=bounds.height);
+    assert.equal(calls.filter(call=>call[0]==='text').map(call=>call[1]).join(' '),name);
+  }
 });
