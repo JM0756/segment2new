@@ -15,18 +15,9 @@ function sorterPresentation(data){
         deckFill:room.primary_color||'#203943',gridLine:room.secondary_color||'#45616c',borderAccent:room.accent_color||'#94cabe',
         sceneryLayout:'compact',...env.platform}}};
 }
+const boardFactory=typeof module==='undefined'?createConduitBoard:require('../../signal_board').createConduitBoard;
 function createRound(config,stage=1){
-  const round=buildWave(Math.max(1,stage),config.mechanics.samples,config.mechanics.pace);
-  const nodes=config.environment?.fixtures?.nodes||{};
-  round.fixtures={};
-  for(const [id,point] of Object.entries(round.state.points)){
-    const node=nodes[id];
-    if(!node)continue;
-    round.fixtures[id]=node;
-    point[0]=Math.max(.025,Math.min(.975,node.x??point[0]));
-    point[1]=Math.max(.045,Math.min(.955,node.y??point[1]));
-  }
-  return round;
+  return boardFactory(buildWave,config,stage);
 }
 function waveform(ctx,x,y,w,h,band,dirty,time,color){
   ctx.strokeStyle=color;ctx.beginPath();
@@ -37,54 +28,6 @@ function waveform(ctx,x,y,w,h,band,dirty,time,color){
     if(i)ctx.lineTo(x+i*w/32,py);else ctx.moveTo(x,py);
   }
   ctx.stroke();
-}
-const switchPresses=new WeakMap();
-function drawPipeline(ctx,round,w,h,theme,now,target){
-  const {state:s,hop}=round,points=s.points;
-  const active=new Set();let node='emit';
-  while(s.exits[node]){const dest=round.next(node);active.add(node+'-'+dest);node=dest;}
-  const colors=[theme.lowColor,theme.highColor,'#f5baca'];
-  for(const [from,dests] of Object.entries(s.exits)){
-    if(!points[from]||!round.fixtures[from])continue;
-    for(const to of dests){
-      if(!round.fixtures[to])continue;
-      const [x,y]=points[from],[u,v]=points[to];
-      ProceduralSprites.drawConduit(ctx,x*w,y*h,u*w,v*h,{accent:colors[0],now,active:active.has(from+'-'+to)});
-    }
-  }
-  const labels={emit:theme.emitterLabel,low:theme.coreALabel,high:theme.coreBLabel,sink:theme.sinkLabel};
-  const occupied=[],badges=[];
-  for(const [id,[u,v]] of Object.entries(points)){
-    const node=round.fixtures[id];
-    if(!node)continue;
-    const x=u*w,y=v*h;
-    const options={...node,id,accent:id==='sink'?'#ffbd70':colors[Number(id==='high')],now,active:target===id,
-      pressed:s.time-(switchPresses.get(round)?.[id]??-Infinity)<.16,state:s.switches[id]};
-    let half=16,height=14;
-    if(node.role==='emitter'){
-      ProceduralSprites.drawEmitterTower(ctx,x,y,options);half=18;height=40;
-    }else if(node.role==='sink'){
-      ProceduralSprites.drawGroundSink(ctx,x,y,options);half=19;
-    }else if(node.role==='receiver'){
-      ProceduralSprites.drawTerminalConsole(ctx,x,y,{...options,band:Number(id==='high')});half=24;height=30;
-    }else if(node.role==='filter')ProceduralSprites.drawFilterNode(ctx,x,y,options);
-    else if(node.role==='switch')ProceduralSprites.drawSwitchPad(ctx,x,y,options);
-    else continue;
-    const destination={point:{x:u,y:v},action:id in s.switches?'interact':''};
-    occupied.push({x:x-half,y:y-height,width:2*half,height:height+7,destination});
-    const label=node.label||labels[id]||id+(['FLT','INV'].includes(id)?(options.state?' ON':' OFF'):'');
-    badges.push({x,y:y+9,label:(target===id?'[E] ':'')+label,destination});
-  }
-  for(const p of s.pulses){
-    const a=points[p.from],b=points[p.to],t=Math.min(1,(s.time-p.depart)/hop);
-    const dx=(b[0]-a[0])*w,dy=(b[1]-a[1])*h,band=p.inverted?1-p.band:p.band;
-    ProceduralSprites.drawSignalPulse(ctx,a[0]*w+dx*t,a[1]*h+dy*t,{dx,dy,band,dirty:p.dirty,accent:colors[band],now});
-  }
-  if(s.event&&s.time-s.event.time<1){
-    const [x,y]=points[s.event.to];
-    badges.unshift({x:x*w,y:y*h-47,label:s.event.text});
-  }
-  return {occupied,badges};
 }
 if(typeof module!=='undefined')module.exports={createRound,sorterPresentation};
 
@@ -153,11 +96,11 @@ function pipelineFrame(dt,now){
   const {occupied,badges}=drawPipeline(ctx,round,w,h,t,now,target?.id);
   for(const o of world.obstacles){
     drawWorldProp(o,o.x*w,o.y*h,now);
-    occupied.push({x:o.x*w-20,y:o.y*h-30,width:40,height:37});
+    occupied.push({...ProceduralSprites.footprint(o.x*w,o.y*h,20,36)});
   }
-  for(const v of world.hazards)occupied.push({x:v.x*w-15,y:v.y*h-6,width:30,height:14,destination:{point:v,action:'interact'}});
+  for(const v of world.hazards)occupied.push({...ProceduralSprites.footprint(v.x*w,v.y*h,15,6),destination:{point:v,action:'interact'}});
   ProceduralSprites.drawHandlerAvatar(ctx,handler.x*w,handler.y*h,{...handler,style:handlerStyle,accent,now});
-  occupied.push({x:handler.x*w-12,y:handler.y*h-35,width:25,height:40});
+  occupied.push({...ProceduralSprites.footprint(handler.x*w,handler.y*h,13,35)});
   if(target&&!target.id)badges.unshift({x:target.x*w,y:target.y*h+9,label:'[E] Vent',destination:{point:target,action:'interact'}});
   drawHardwareBadges(badges,occupied,w,h);
   $('objective').textContent=pipelineHint(target);

@@ -92,7 +92,7 @@ for(const dir of fs.readdirSync(base).filter(name=>fs.existsSync(base+'/'+name+'
         if(name==='drawControlStation')fixtureRoles.add(options.kind);
       };
       vm.runInContext(`for(const name of Object.keys(ProceduralSprites)){
-        const draw=ProceduralSprites[name];ProceduralSprites[name]=(...args)=>{recordPrimitive(name,args[3]);return draw(...args)};
+        const draw=ProceduralSprites[name];if(typeof draw!=="function")continue;ProceduralSprites[name]=(...args)=>{recordPrimitive(name,args[3]);return draw(...args)};
       }`,context);
       frame(performance.now());
       assert.equal(drawing.imageSmoothingEnabled,false);
@@ -233,7 +233,7 @@ for(const dir of fs.readdirSync(base).filter(name=>fs.existsSync(base+'/'+name+'
       frame(now+=30);
       if(dir!=='Feature-Classifier'){
         assert.equal(read('escortMode'),false);
-        assert.equal(read('world.hazards.length'),0);
+        assert.equal(read('world.hazards.length'),configPath==='default.json'?0:1);
         assert.doesNotMatch(read("lines.join(' ')"),/tether|Feature-Classifier|Spurious Reliance/i);
         read("const choices=[];const act=round.act.bind(round);round.act=i=>{choices.push(i);return act(i)}");
         clickLeader(0);clickLeader(1);assert.deepEqual(Array.from(read('choices')),[0,1]);

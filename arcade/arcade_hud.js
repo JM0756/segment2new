@@ -542,7 +542,7 @@ function strideTime(now){
   return now*world.surface.speedMultiplier*.9/world.surface.drag;
 }
 function arenaLayout(logicalWidth,logicalHeight){
-  const uiScale=Math.min(logicalWidth/400,logicalHeight/230,Math.max(.68,Math.min(1.25,logicalWidth/1100,logicalHeight/620)));
+  const uiScale=Math.min(logicalWidth/400,logicalHeight/350,Math.max(.68,Math.min(1.25,logicalWidth/1100,logicalHeight/620)));
   return {logicalWidth,logicalHeight,uiScale};
 }
 function resizeCanvas(){
@@ -576,7 +576,7 @@ function drawMember(member,now,w,h){
     ArcadeHUD.drawEntitySprite(ctx,images[art],{theme:config.theme,slot:art,facing:member.walking&&member.side===0?-1:1},
       member.size,strideTime(now),member.walking?'walk':passed?'celebrate':'idle');
     ctx.restore();
-  }else drawSpecimen(member.actor,x,y,member.size*.92,now);
+  }else drawSpecimen(member.actor,x,y,38,now);
   const mark=member.actor.badge??member.actor.sample;
   if(mark!==undefined){
     ctx.save();ctx.translate(x+member.size*.21,y-member.size*.4);
@@ -599,15 +599,14 @@ function drawMember(member,now,w,h){
 function drawWorldProp(item,x,y,now){
   const descriptor=item.kind||item.style;
   const visual=typeof descriptor==='object'?{...descriptor,...item}:item;
-  ProceduralSprites.drawPropObstacle(ctx,x,y,{item:visual,sceneType:config.environment.sceneType,
+  ProceduralSprites.drawProceduralProp(ctx,x,y,{item:visual,palette:config.environment.palette,sceneType:config.environment.sceneType,
     accent:visual.accentColor||accent,image:sceneryImages.get(visual.sprite),now});
 }
 function drawSpecimen(actor,x,y,size,now){
   // The classifier's artwork follows its visible surface cue, just like its PNGs.
   const slot=actor.art??actor.slot,name=config.theme.options?.[slot]||actor.label;
-  const visual=config.theme["class"+slot]||{};
-  ProceduralSprites.drawSpecimenFallback(ctx,x,y,{...visual,name,archetype:config.archetype,sceneType:config.environment.sceneType,
-    accent:config.theme.palette?.['team'+slot]||accent,size,now});
+  ProceduralSprites.drawProceduralEntity(ctx,x,y,{...ProceduralSprites.visualFor(config,slot),name,size,now});
+
 }
 function drawFloorLandmarks(w,h,activity,now){
   const checkpoint=world.structures.checkpoint,platform=config.environment.platform;
@@ -619,20 +618,20 @@ function drawFloorLandmarks(w,h,activity,now){
     if(roles.checkpoint==='scanner')ProceduralSprites.drawScannerPad(ctx,cx,cy,options);
     else ProceduralSprites.drawControlStation(ctx,cx,cy,options);
     const destination={point:checkpoint,action:escortMode?'interact':'inspect'};
-    occupied.push({x:cx-24,y:cy-24,width:48,height:31,destination});
-    badges.push({x:cx,y:cy+9,label:view.checkpointLabel||roles.checkpoint.replace(/-/g,' ').toUpperCase(),destination});
+    occupied.push({...ProceduralSprites.footprint(cx,cy,24,32),destination});
+    badges.push({x:cx,y:cy+15,label:view.checkpointLabel||roles.checkpoint.replace(/-/g,' ').toUpperCase(),destination});
   }
   if(roles.choice && roles.choice===floorPlan.choice)for(const sign of signs()){
     const x=sign.x*w,y=sign.y*h,side=sign.index%2;
     const color=sign.accentColor||(side?platform.bayRightAccent:platform.bayLeftAccent)||accent;
-    ProceduralSprites.drawChoice(ctx,x,y,{...(typeof sign.style==='object'?sign.style:{}),...sign,role:roles.choice,name:sign.label,side,accent:color,now,
+    ProceduralSprites.drawChoice(ctx,x,y,{...(typeof sign.style==='object'?sign.style:{}),...sign,role:roles.choice,name:sign.label,entity:ProceduralSprites.visualFor(config,side),side,accent:color,now,
       icon:sceneryImages.get(sign.sprite)||(escortMode?images[side]:null)});
     const destination={point:sign,action:'interact'};
-    occupied.push({x:x-23,y:y-33,width:46,height:40,destination});
-    badges.push({x,y:y+9,label:(sign.index<2?'0'+(side+1)+' · ':'')+sign.label,destination});
+    occupied.push({...ProceduralSprites.footprint(x,y,24,44),destination});
+    badges.push({x,y:y+15,label:(sign.index<2?'0'+(side+1)+' · ':'')+sign.label,destination});
   }
-  for(const o of world.obstacles)occupied.push({x:o.x*w-20,y:o.y*h-30,width:40,height:37});
-  for(const v of world.hazards)occupied.push({x:v.x*w-15,y:v.y*h-6,width:30,height:14,destination:{point:v,action:'interact'}});
+  for(const o of world.obstacles)occupied.push({...ProceduralSprites.footprint(o.x*w,o.y*h,20,36)});
+  for(const v of world.hazards)occupied.push({...ProceduralSprites.footprint(v.x*w,v.y*h,15,6),destination:{point:v,action:'interact'}});
   return {badges,occupied};
 }
 function drawHardwareBadges(badges,occupied,w,h){
@@ -803,14 +802,14 @@ function paint(now){
       contactShadow(x,y+11,14*pose.shadow);
       ctx.save();ctx.translate(x+pose.dx,y+11+pose.dy);ctx.rotate(pose.tilt);ctx.scale(pose.sx,pose.sy);
       rimLight();
-      const size=40;
+      const size=68;
       ctx.translate(-size/2,-size*(image.naturalHeight===128?116/128:1));
       ArcadeHUD.drawEntitySprite(ctx,image,{theme:config.theme,slot:art},size,strideTime(now),passed?'celebrate':walking?'walk':'idle');
       ctx.restore();
     }else{
       if(!escortMode && driven && i===controlled){
         ProceduralSprites.drawHandlerAvatar(ctx,x,y+11,{...driven,style:handlerStyle,accent,now});
-        drawSpecimen(entity,x+9,y+3,27,now);
+        drawSpecimen(entity,x+16,y+3,36,now);
       }else{
         contactShadow(x,y+11,11);
         drawSpecimen(entity,x+pose.dx,y+11+pose.dy,36,now);
@@ -869,7 +868,7 @@ async function start(data,path){
   resumeGame();streamMode=data.archetype==='sorter';flight=null;auditOpened=false;escortMode=data.archetype==='classifier';lastChoice=null;
   const legacyScenery=!streamMode&&!escortMode&&Boolean(data.theme.backgroundImage||data.theme.backgroundSprite);
   world=WorldEngine.project(data.tilemap||WorldEngine.legacyMap(physical,tier),physical,legacyScenery,
-    streamMode||escortMode?tier:null,streamMode&&tier>=2?2:undefined,composition);
+    tier,streamMode&&tier>=2?2:undefined,{...composition,anchors:data.environment.anchors||composition.anchors});
   if(streamMode)world.hazards=world.hazards.slice(0,1);
   pilot=(escortMode||streamMode)?WorldEngine.controller(world):null;
   handoff=null;held.clear();track=[];frameTime=gameNow();entryPaths.clear();
@@ -913,7 +912,7 @@ function pointerDestination(e){
     const target=WorldEngine.nearby(coord,[...hardware,...world.hazards]);
     return {point:target||coord,action:target?'interact':''};
   }
-  const hit=hits.find(h=>Math.abs(x-h.x)<25 && y>=h.y-50 && y<=h.y+11);
+  const hit=hits.find(h=>Math.abs(x-h.x)<35 && y>=h.y-65 && y<=h.y+11);
   const sign=signs().filter(s=>Math.abs(x-s.x*mapWidth())<Math.max(25,mapWidth()*.055) && y-s.y*floorHeight()>-12 && y-s.y*floorHeight()<24)
     .sort((a,b)=>Math.abs(coord.y-a.y)-Math.abs(coord.y-b.y))[0];
   if(sign)return {point:sign,action:'interact'};

@@ -316,7 +316,7 @@ const ArcadeHUD = {
           const trails=motion.trail(member.approach,age);
           if(sinceContact>=0)trails.push(...motion.trail(member.formation,sinceContact));
           return {...member,...motion.position(path,elapsed),trails,sinceContact,walking,age,
-            size:36};
+            size:60};
         });
         return {actors,arrived};
       }

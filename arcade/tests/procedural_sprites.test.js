@@ -94,3 +94,19 @@ test('badges preserve a full unbroken identifier and text on both sides of a das
     assert.equal(calls.filter(call=>call[0]==='text').map(call=>call[1]).join(' '),name);
   }
 });
+
+test('composable entities and props preserve the requested silhouette, material and readable scale',()=>{
+  for(const method of [sprites.drawProceduralEntity,sprites.drawProceduralProp]){
+    const render=spec=>{
+      const {ctx,calls}=surface();
+      method(ctx,40,80,{primaryColor:'#658a9b',secondaryColor:'#344452',accentColor:'#f3d586',...spec});
+      assert.ok(calls.some(([op,,sx,sy])=>op==='scale' && sx>=1.6 && sy>=1.6));
+      return JSON.stringify(calls);
+    };
+    const forms=['branched','legged','domed','crystalline','spire','biped','vessel'];
+    assert.equal(new Set(forms.map(silhouette=>render({category:'organic',silhouette}))).size,forms.length);
+    const categories=['organic','construct','creature','artifact','console'];
+    assert.equal(new Set(categories.map(category=>render({category,silhouette:'domed'}))).size,categories.length);
+    assert.notEqual(render({hasGlow:true,accessoryType:'antenna'}),render({hasGlow:false,accessoryType:'band'}));
+  }
+});

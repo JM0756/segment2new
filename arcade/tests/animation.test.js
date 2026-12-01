@@ -41,7 +41,7 @@ test('classified actors ease toward their chosen lane and remain in arrival orde
   assert.equal(halfway.actors[0].sinceContact<0,true);
   const finished=cohort.frame(10000,2);
   assert.deepEqual(finished.arrived,[1,1]);
-  assert.ok(finished.actors.every(a=>!a.walking && a.size===36));
+  assert.ok(finished.actors.every(a=>!a.walking && a.size===60));
   assert.equal(finished.actors[0].actor,actor);
   assert.equal(finished.actors[0].correct,false);
   assert.ok(finished.actors[1].x>.65);

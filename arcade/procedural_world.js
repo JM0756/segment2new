@@ -263,8 +263,8 @@ const ProceduralWorld = (() => {
   // All simulated coordinates use this inset plane, including pointer inversion.
   // Reserve space above a character's feet for artwork and below for its shadow.
   function playPlane(bounds){
-    const side=Math.min(29,bounds.width*.16),top=Math.min(52,bounds.height*.48);
-    const bottom=Math.min(12,bounds.height*.12);
+    const side=Math.min(49,bounds.width*.22),top=Math.min(80,bounds.height*.65);
+    const bottom=Math.min(17,bounds.height*.14);
     return {x:bounds.x+side,y:bounds.y+top,width:bounds.width-2*side,height:bounds.height-top-bottom};
   }
   function stationPoint(style,world,count,index){
@@ -296,6 +296,8 @@ const ProceduralWorld = (() => {
     const [sw,sh]=sizes[kind]||sizes.tiles;
     for(let row=0,y=b.y;y<b.y+b.height;y+=sh,row++){
       for(let x=b.x-(row%2 && ['pavers','cobble','planks','bricks'].includes(kind)?Math.floor(sw/2):0);x<b.x+b.width;x+=sw){
+        const wear=noise(x+7*y);
+        if(wear>.55)rect(ctx,wear>.83?'#ffffff28':'#0b182529',x+1,y+1,sw-2,sh-2);
         switch(kind){
           case 'grate':
             rect(ctx,'#08151c88',x+1,y+1,4,2);rect(ctx,line,x+1,y+3,4,1);
@@ -352,7 +354,7 @@ const ProceduralWorld = (() => {
       [cut,height-2],[2,height-cut],[2,cut]])ctx.lineTo(x+dx,y+dy);
     ctx.clip();
     rect(ctx,fill,x,y,width,height);
-    ctx.globalAlpha=.54;surface(ctx,b,env,fill,line);ctx.restore();
+    ctx.globalAlpha=.25;surface(ctx,b,env,fill,line);ctx.restore();
     const back=y-2,span=width-2*cut;
     if(env.layoutStyle==='field'){
       for(let px=x+cut;px<x+width-cut;px+=27){

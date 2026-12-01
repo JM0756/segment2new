@@ -6,7 +6,7 @@ else:
 
 UI_KEYS = ("practice", "begin", "skip", "guide", "check", "again", "success", "failure", "hintLabel")
 
-PROMPT_VERSION = "fgp-v4"
+PROMPT_VERSION = "fgp-v5"
 SPRITE_STYLE = ("16-bit pixel art, crisp pixel edges, centered isolated sprite on a pure solid "
                 "#FFFFFF background, no floor, no shadow, no frame, no text.")
 TIERS = {
@@ -36,6 +36,7 @@ def build_messages(source, archetype, topic, theme, level, previous, generate_sp
         knobs = f"Use {features} features, pool size within {pool}, bias within {bias}, and {tests} curveballs."
     inputs = {"topic": topic, "theme": theme, "level": f"level_{level}",
               "constraints": [TIERS[level], knobs, "Give this game a themed title and short subtitle shared by all tiers."]}
+    inputs["constraints"].append("Use one to three title-cased words per title, class, terminal and trait label. Section headings are never names. Provide environment.entities in slot order with category, silhouette, primaryColor, secondaryColor, accentColor, hasGlow and accessoryType. L1 teaches the base rule in clear light. L2 combines cues with an environmental current. L3 must change which decision wins through a distribution shift, timing, conflicting evidence, or revised objective. Explain the changed rule in the hint.")
     inputs["constraints"].append("Design top-level world_physics for each level: normalized center coordinates, "
         "theme-matched surface speed, drag, trails, interactive structures and one or two small perimeter props clear of all walking lanes. "
         "Keep obstacles away from entry-to-checkpoint lane and zones. Preserve mechanics for physical edits. "

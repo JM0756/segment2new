@@ -1,5 +1,8 @@
 const $=id=>document.getElementById(id);
 const concepts={
+  'Search-Desk':['Retrieval','Search Desk','Rank the sources that answer the question.'],
+  'Neighborhood-Vote':['Nearest neighbors','Neighborhood Vote','Predict a label using nearby examples.'],
+  'Reward-Workshop':['Reward design','Reward Workshop','Tune weights to reward the intended behavior.'],
   'Signal-Sorter':['Signal routing','Signal Sorter','Switch live conduits to route carriers, filter static, and protect both cores.'],
   'Feature-Classifier':['Overfitting','Feature Classifier','Train a classifier to see past misleading patterns.','#b7dc99','#374d58'],
   'Alert-Dial':['Thresholds','Alert Dial','Tune a checkpoint to catch incidents with fewer false alarms.','#ffb876','#684248'],
@@ -41,41 +44,27 @@ function turn(kind){
   const node=document.createElement('article');node.className='turn '+kind;
   node.setAttribute('aria-label',kind==='user'?'You':'Arcade Studio');$('thread').append(node);return node;
 }
+const previewPlans=fetch('/arcade/floor_plans.json').then(response=>response.json());
 function renderCardBanner(item,file,result=false){
-  const theme=item.config?.theme||item;
   const art=document.createElement('div');
   art.className=result?'card-banner result-banner':'card-banner';
   art.setAttribute('aria-hidden','true');
-  const scene=document.createElement('canvas');
-  scene.width=640;scene.height=240;
-  ArcadeEnvironment.drawArenaBackground(scene.getContext('2d'),640,240,theme,{banner:true});
-  art.append(scene);
-  function load(asset,onLoad){
-    if(!asset)return;
-    const image=new Image();
-    image.onload=()=>onLoad(image);
-    image.src=new URL(asset,new URL(file,location.href)).href;
-  }
-  load(theme.backgroundImage||theme.backgroundSprite,image=>ArcadeEnvironment.backdrop(scene.getContext('2d'),640,240,image));
-  if(item.game==='Signal-Sorter'&&!theme.backgroundImage&&!theme.backgroundSprite){
-    const painter=scene.getContext('2d');
-    for(const [x,color] of [[236,'#8ff6ca'],[395,'#ff9b79']]){
-      painter.fillStyle='#203c55';painter.fillRect(x,113,18,18);
-      painter.fillStyle=color;painter.fillRect(x+3,116,12,12);
-      if(x>300){painter.fillStyle='#203c55';painter.fillRect(x+8,115,3,10);}
+  const scene=document.createElement('canvas');scene.width=640;scene.height=300;art.append(scene);
+  const source=item.config||fetch(file).then(response=>response.json());
+  Promise.all([previewPlans,source]).then(([plans,data])=>{
+    const plan=plans[data.archetype==='orbit'?'classifier':data.archetype];
+    if(!plan || !data.theme)return;
+    const tier=Number(file.match(/(?:level|_L)([123])\.json$/)?.[1]||1);
+    const paint=cardPreview(scene,data,plan,tier),images=[];
+    paint(images);
+    for(const slot of [0,1]){
+      const asset=data.theme['class'+slot+'Sprite']||data.theme.sprites?.['class'+slot+'_asset'];
+      if(!asset)continue;
+      const image=new Image();
+      image.onload=()=>{images[slot]=image;paint(images);};
+      image.src=new URL(asset,new URL(file,location.href)).href;
     }
-  }
-  for(const slot of [0,1]){
-    const actor=document.createElement('span');actor.className='banner-actor';
-    const spec={theme,slot,facing:slot===0?1:-1};
-    const draw=image=>{
-      actor.replaceChildren();
-      ArcadeEnvironment.drawAvatarIcon(actor,image,spec,88);
-    };
-    draw(null);
-    art.append(actor);
-    load(theme['class'+slot+'Sprite']||theme.sprites?.['class'+slot+'_asset'],draw);
-  }
+  }).catch(()=>{art.hidden=true;});
   return art;
 }
 function resultCard(item,file,where,summary){

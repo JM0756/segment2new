@@ -133,3 +133,18 @@ test('custom vent uses authored position and unit flow direction on the projecte
   assert.equal(vent.name,'misting_vent');assert.equal(vent.x,.32);assert.equal(vent.y,.73);
   assert.ok(Math.abs(Math.hypot(vent.dx,vent.dy)-1)<1e-8 && vent.dy<0);
 });
+
+test('each floor plan places currents on clear approaches to its own fixtures',()=>{
+  const plans=require('../floor_plans.json'),positions=new Set();
+  for(const plan of Object.values(plans)){
+    const map=engine.project(config.tilemap,config.world_physics,false,3,undefined,plan);
+    const occupied=[...Object.values(map.structures),...map.obstacles];
+    assert.equal(map.hazards.length,2);
+    for(const vent of map.hazards){
+      assert.ok(occupied.every(p=>Math.abs(p.x-vent.x)>.09 || Math.abs(p.y-vent.y)>.12));
+      occupied.push(vent);
+    }
+    positions.add(JSON.stringify(map.hazards.map(({x,y})=>[x,y])));
+  }
+  assert.equal(positions.size,Object.keys(plans).length);
+});

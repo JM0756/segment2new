@@ -45,3 +45,17 @@ def normalize_level(payload, defaults, level):
     result["levels"] = (list(dict.fromkeys(tiers)) if isinstance(tiers, list) and tiers
                         and all(type(n) is int and 1 <= n <= 3 for n in tiers) else [level])
     return result
+
+
+def finalize_level(config, level, plan, *, evolve):
+    """Apply presentation rules after structural validation, retaining the validated gameplay IDs."""
+    if __package__:
+        from .labels import normalize_display
+        from .progression import entity_visuals, stage_environment
+    else:
+        from labels import normalize_display
+        from progression import entity_visuals, stage_environment
+    normalize_display(config)
+    if evolve:
+        stage_environment(config, plan, level)
+    entity_visuals(config)

@@ -12,8 +12,12 @@ const ProceduralSprites = (() => {
     points.forEach(([x,y],i)=>i?c.lineTo(snap(x),snap(y)):c.moveTo(snap(x),snap(y)));
     c.fill();
   }
+  const artScale=1.7;
   function sprite(c,x,y,draw){
-    c.save();c.imageSmoothingEnabled=false;c.translate(snap(x),snap(y));draw();c.restore();
+    c.save();c.imageSmoothingEnabled=false;c.translate(snap(x),snap(y));c.scale(artScale,artScale);draw();c.restore();
+  }
+  function footprint(x,y,half,above,below=7){
+    return {x:x-half*artScale,y:y-above*artScale,width:2*half*artScale,height:(above+below)*artScale};
   }
   function plate(c,x,y,w,h,color,highlight=edge){
     rect(c,ink,x+2,y,w-4,h);rect(c,ink,x,y+2,w,h-4);
@@ -200,43 +204,10 @@ const ProceduralSprites = (() => {
     if(/planter|plant|fern|tree|foliage/i.test(name))return 'planter';
     if(/coral|reef|anemone/i.test(name))return 'coral';
     if(/barrel|cask|drum/i.test(name))return 'barrel';
-    if(/crate|freight/i.test(name) && scene==='noir_street')return 'crate';
+    if(/crate|freight/i.test(name))return 'crate';
     if(/relay|server|pylon|console/i.test(name))return 'relay';
     if(/barrier|bulkhead|barricade/i.test(name))return 'barrier';
     return {conservatory:'planter',abyssal_reef:'coral',noir_street:'barrel',industrial_lab:'barrier'}[scene]||'relay';
-  }
-  function drawPropObstacle(c,x,y,{item={},sceneType,accent=teal,now=0,image}={}){
-    sprite(c,x,y,()=>{
-      shadow(c,28);
-      if(image){c.drawImage(image,-18,-32,36,36);return;}
-      const kind=propKind(item,sceneType),color=item.primaryColor||steel;
-      if(kind==='planter'||kind==='coral'){
-        plate(c,-15,-9,30,13,color);
-        for(const [dx,len] of [[-10,9],[-5,18],[1,13],[6,19],[10,10]]){
-          const stem=kind==='coral'?'#c37475':'#468767',tip=kind==='coral'?'#ffc49c':'#98d695';
-          rect(c,stem,dx,-8-len,3,len);
-          if(kind==='coral'){rect(c,stem,dx-3,-8-len*.6,5,3);rect(c,tip,dx-3,-10-len*.6,2,3);}
-          else shape(c,tip,[[dx,-9-len/2],[dx-5,-12-len],[dx+1,-10-len]]);
-          rect(c,tip,dx,-9-len,2,2);
-        }
-      }else if(kind==='barrel'){
-        plate(c,-12,-22,24,26,'#87593e','#cb9365');
-        rect(c,'#ad7551',-6,-18,3,18);rect(c,'#503e38',6,-18,2,18);
-        for(const y of [-17,-3]){rect(c,dark,-13,y,26,4);rect(c,edge,-12,y,23,1);}
-      }else if(kind==='crate'){
-        plate(c,-15,-18,30,21,'#735a47','#bb9163');
-        rect(c,dark,-10,-13,20,11);
-        shape(c,copper,[[-10,-4],[6,-14],[11,-14],[-7,-2]]);
-        for(const x of [-12,10])rect(c,light,x,-15,2,2);
-      }else if(kind==='relay'){
-        plate(c,-14,-5,28,10,dark);plate(c,-10,-30,20,28,color);
-        for(let i=0;i<3;i++){rect(c,ink,-7,-24+i*6,14,4);led(c,-5,-23+i*6,accent,now+i*200);}
-      }else{
-        plate(c,-20,-12,40,16,color);
-        for(let i=0;i<4;i++)shape(c,amber,[[-16+i*8,-8],[-12+i*8,-8],[-15+i*8,-3],[-19+i*8,-3]]);
-        rect(c,edge,-18,1,7,3);rect(c,edge,11,1,7,3);
-      }
-    });
   }
   function drawHandlerAvatar(c,x,y,{accent=teal,now=0,facing=1,moving=false,style='technician'}={}){
     sprite(c,x,y,()=>{
@@ -248,6 +219,8 @@ const ProceduralSprites = (() => {
         rect(c,edge,side*4-2,-2+side*step,6,2);
       }
       plate(c,-10,-22,19,17,steel);rect(c,accent,-7,-18,13,3);
+      for(const dx of [-9,5]){plate(c,dx,-20,5,12,dark,edge);rect(c,light,dx+1,-17,3,2);}
+      plate(c,-8,-10,15,5,dark,copper);rect(c,light,-1,-9,3,2);
       rect(c,dark,-12,-20,5,11);rect(c,light,-11,-14,4,3);rect(c,amber,3,-12,4,4);
       plate(c,-10,-34,20,15,style==='detective'?'#957457':steel);
       rect(c,ink,-5,-30,16,7);rect(c,accent,-4,-29,13,4);rect(c,light,3,-29,4,2);
@@ -262,43 +235,149 @@ const ProceduralSprites = (() => {
       wave(c,-8,0,16,3,band,dirty,now,dirty?amber:accent);
     });
   }
-  function drawSpecimenFallback(c,x,y,{name='',shape:form,visualStyle,role,sceneType,archetype,accent=teal,now=0,size=30}={}){
-    sprite(c,x,y,()=>{
-      const scale=Math.max(.3,size/30);c.scale(scale,scale);c.translate(0,snap(Math.sin(now*.004)));
-      if(!form && /\b(crew|pilot|technician|ranger|scientist|courier|worker)s?\b/i.test(name)){
-        c.scale(.78,.78);drawHandlerAvatar(c,0,0,{accent,now});return;
+  // Rasterize sloping facets as pixel rows, including the outline. No antialiased diagonals.
+  function facet(c,color,vertices){
+    const ys=vertices.map(p=>p[1]);
+    for(let y=Math.min(...ys);y<Math.max(...ys);y++){
+      const cuts=[];
+      vertices.forEach(([x1,y1],i)=>{
+        const [x2,y2]=vertices[(i+1)%vertices.length],scan=y+.5;
+        if(scan>=Math.min(y1,y2)&&scan<Math.max(y1,y2))cuts.push(x1+(scan-y1)*(x2-x1)/(y2-y1));
+      });
+      cuts.sort((a,b)=>a-b);
+      for(let i=0;i+1<cuts.length;i+=2)rect(c,color,Math.round(cuts[i]),y,Math.round(cuts[i+1])-Math.round(cuts[i]),1);
+    }
+  }
+  const forms={organic:'branched',construct:'legged',creature:'domed',artifact:'crystalline',console:'spire'};
+  function inferCategory(name,scene){
+    if(/plant|fern|flower|fruit|tree|leaf|sap|vine|coral|orchid/i.test(name))return 'organic';
+    if(/robot|autom|clockwork|mimic|drone|gear|android/i.test(name))return 'construct';
+    if(/fish|jelly|moth|beetle|whale|ray|squid|wolf|fox|bird/i.test(name))return 'creature';
+    if(/desk|terminal|pylon|console|relay/i.test(name))return 'console';
+    if(/page|sample|crystal|document|relic|core|report|record/i.test(name))return 'artifact';
+    return ({conservatory:'organic',abyssal_reef:'creature',industrial_lab:'construct'})[scene]||'artifact';
+  }
+  function visualFor(config,slot){
+    const theme=config.theme||{},env=config.environment||{},palette=env.palette||{};
+    const name=theme.options?.[slot]||Object.values(theme.classLabels||{})[slot]||theme.title||'';
+    const role=env.fixtures?.choice;
+    const functional={document:['artifact','vessel'],'verdict-tray':['artifact','vessel'],weight:['construct','crystalline'],
+      dial:['artifact','domed'],neighbor:['creature','legged']}[role];
+    const identity=functional?{category:functional[0],silhouette:functional[1],accessoryType:slot%2?'band':'none'}:{};
+    return {...identity,name,sceneType:env.sceneType,primaryColor:theme.palette?.['team'+slot%2]||(slot%2?'#c89063':'#62a6a0'),
+      secondaryColor:palette.horizonSecondary||'#35475b',accentColor:palette.accentGlow||'#ffe4a4',
+      ...env.entities?.[slot],...theme['class'+slot]};
+  }
+  const pixels=new Map();
+  function body(c,s,now){
+    if(typeof document==='undefined'){paintBody(c,s,now);return;}
+    const frame=Math.floor(now/180)%4;
+    const key=JSON.stringify([s.name,s.sceneType,s.category,s.silhouette,s.shape,s.primaryColor,
+      s.secondaryColor,s.accentColor,s.accent,s.hasGlow,s.accessoryType,frame]);
+    let tile=pixels.get(key);
+    if(!tile){
+      tile=document.createElement('canvas');tile.width=52;tile.height=54;
+      const brush=tile.getContext('2d');brush.save();brush.imageSmoothingEnabled=false;brush.translate(26,46);
+      paintBody(brush,s,frame*180);brush.restore();
+      if(pixels.size>=192)pixels.delete(pixels.keys().next().value);
+      pixels.set(key,tile);
+    }
+    c.drawImage(tile,-26,-46);
+  }
+  function paintBody(c,s,now){
+    const category=s.category||inferCategory(s.name||'',s.sceneType);
+    const inferred=/crew|worker|ranger|pilot/i.test(s.name)?'biped':
+      /document|report|record|page/i.test(s.name)?'vessel':null;
+    const form=s.silhouette||({leaf:'branched',orb:'domed',cube:'legged',page:'vessel',fin:'domed'})[s.shape]||inferred||forms[category];
+    const base=s.primaryColor||({organic:'#659968',construct:'#7c9aaa',creature:'#b77798',artifact:'#9d86bb',console:'#808fb3'})[category];
+    const shade=s.secondaryColor||'#354659',shine=s.accentColor||s.accent||teal;
+    function leaf(x,y,dx,dy,breadth){
+      const mid=[x+snap(dx*.53),y+snap(dy*.53)],tip=[x+dx,y+dy];
+      facet(c,ink,[[x-2,y+2],[mid[0]-breadth,mid[1]-2],tip,[mid[0]+breadth,mid[1]+4],[x+2,y+2]]);
+      facet(c,base,[[x,y],[mid[0]-breadth+2,mid[1]],tip,[mid[0]+breadth-2,mid[1]+2]]);
+      facet(c,shine,[[x,y-1],[mid[0]-1,mid[1]-2],tip,[mid[0]+1,mid[1]]]);
+    }
+    if(form==='branched'){
+      plate(c,-8,-9,16,12,shade,base);
+      for(const [x,y,dx,dy,b] of [[0,-8,-16,-10,4],[1,-9,16,-15,5],[0,-13,-11,-18,5],[1,-14,9,-22,5],[-1,-10,-2,-30,4]])leaf(x,y,dx,dy,b);
+    }else if(form==='legged'||form==='biped'){
+      for(const side of [-1,1]){
+        const hip=side*8,knee=side*(form==='legged'?17:8);
+        facet(c,ink,[[hip-3,-15],[hip+4,-15],[knee+3,-7],[knee+2,1],[knee-5,1],[knee-3,-6]]);
+        plate(c,knee-4,-9,8,7,shade,base);rect(c,shine,knee-2,-7,2,2);plate(c,knee-5,-2,10,5,base);
+        if(form==='legged')plate(c,side*5-3,-5,6,6,shade);
       }
-      const inferred=/fern|plant|flower|sapling|fruit|apple|pear/i.test(name)?'plant':
-        /mimic|bot|android|clockwork|drone/i.test(name)?'bot':
-        /fish|marine|jelly|squid|ray|whale/i.test(name)?'marine':
-        /document|report|record|page|memo/i.test(name)||['audit','retrieval'].includes(archetype)?'document':
-        /core|data|chip|sample/i.test(name)?'core':({conservatory:'plant',abyssal_reef:'marine'}[sceneType]||'core');
-      const kind=({leaf:'plant',orb:'core',cube:'bot',page:'document',fin:'marine'})[form]||inferred;
-      if(visualStyle==='striped'||role==='marker')plate(c,-12,-5,24,8,dark,accent);
-      if(kind==='plant'){
-        plate(c,-7,-7,14,8,copper);rect(c,'#51876b',-1,-22,3,16);
-        for(const [dx,dy] of [[-9,-22],[2,-26],[-11,-16],[3,-19]]){
-          shape(c,dx<0?'#6ba56f':'#95d77c',[[dx,dy],[dx+7,dy+2],[dx+7,dy+7],[dx+2,dy+5]]);
+      if(form==='biped'){
+        plate(c,-5,-28,11,9,shade,base);
+        for(const side of [-1,1]){
+          plate(c,side*13-4,-23,8,12,shade,base);
+          plate(c,side*14-3,-14,7,7,base,shine);
         }
-      }else if(kind==='bot'){
-        rect(c,steel,-7,-5,4,5);rect(c,steel,4,-5,4,5);plate(c,-11,-16,22,13,steel);
-        plate(c,-9,-25,19,12,copper);rect(c,ink,-6,-21,14,4);rect(c,accent,-3,-20,4,2);
-        rect(c,amber,5,-28,2,4);rect(c,accent,-4,-11,7,3);
-      }else if(kind==='marine'){
-        for(let i=0;i<5;i++)rect(c,i%2?accent:edge,-9+i*4,-12,2,8+snap(2*Math.sin(i+now*.006)));
-        shape(c,accent,[[-12,-12],[-11,-19],[-6,-24],[3,-25],[10,-20],[12,-12],[8,-9],[-7,-9]]);
-        rect(c,light,-7,-20,6,2);rect(c,ink,3,-16,2,2);
-      }else if(kind==='document'){
-        plate(c,-9,-25,20,26,'#b89970');rect(c,'#f3e3b5',-6,-22,14,19);
-        rect(c,steel,-4,-19,8,2);rect(c,steel,-4,-15,10,1);rect(c,steel,-4,-12,6,1);rect(c,copper,2,-9,4,4);
-      }else{
-        plate(c,-10,-21,20,22,steel);plate(c,-7,-18,14,14,dark);
-        glyph(c,['..#..','.###.','#####','.###.','..#..'],-5,-17,accent,2);
-        for(let i=0;i<4;i++)rect(c,amber,-8+i*5,-2,2,3);
       }
+      plate(c,-12,-23,25,14,base,shine);
+      plate(c,form==='biped'?-8:-12,form==='biped'?-37:-30,form==='biped'?18:26,12,base,light);
+      rect(c,ink,-6,form==='biped'?-33:-27,16,5);rect(c,shine,-3,form==='biped'?-32:-26,11,2);
+    }else if(form==='domed'){
+      for(const x of [-11,-5,2,8]){rect(c,ink,x,-13,5,14);rect(c,base,x+1,-11,2,9+snap(Math.sin(now*.004+x)*2));}
+      facet(c,ink,[[-18,-13],[-15,-24],[-6,-31],[5,-32],[15,-25],[19,-14],[11,-9],[-9,-9]]);
+      facet(c,shade,[[-15,-14],[-13,-23],[-5,-29],[6,-29],[13,-23],[16,-15],[8,-11],[-9,-11]]);
+      facet(c,base,[[-14,-16],[-10,-24],[-4,-28],[5,-28],[13,-19],[8,-15]]);
+      rect(c,light,-7,-25,7,2);
+    }else if(form==='crystalline'||form==='spire'){
+      plate(c,-13,-5,27,8,shade,base);
+      const facets=form==='spire'?[[0,-39,10]]:[[-10,-22,6],[9,-29,7],[0,-38,9]];
+      for(const [x,y,w] of facets){
+        facet(c,ink,[[x-w,-9],[x-w,y+11],[x,y],[x+w,y+10],[x+w,-9],[x,-3]]);
+        facet(c,base,[[x-w+2,-10],[x-w+2,y+12],[x,y+3],[x+1,-6]]);
+        facet(c,shade,[[x,y+3],[x+w-2,y+11],[x+w-2,-10],[x+1,-6]]);
+        rect(c,shine,x-2,y+8,2,10);
+      }
+    }else{
+      facet(c,ink,[[-10,-31],[10,-31],[10,-24],[16,-17],[14,-4],[8,1],[-9,1],[-15,-5],[-16,-16],[-9,-24]]);
+      facet(c,base,[[-8,-25],[7,-25],[13,-16],[11,-5],[6,-2],[-8,-2],[-13,-7],[-13,-16]]);
+      facet(c,shade,[[7,-24],[13,-16],[11,-5],[6,-2],[3,-4],[8,-13]]);
+      plate(c,-11,-32,22,7,shade,shine);rect(c,light,-9,-17,3,7);
+    }
+    // Material details are independent of the silhouette.
+    if(category==='construct'){plate(c,-6,-18,14,7,shade);for(const x of [-3,1,5])rect(c,shine,x,-16,2,3);}
+    if(category==='organic'){for(const [x,y] of [[-8,-19],[5,-24],[-1,-31]]){rect(c,shade,x-2,y-1,5,5);rect(c,shine,x-1,y-1,3,3);}}
+    if(category==='creature'){rect(c,ink,2,-19,8,6);rect(c,light,3,-19,5,4);rect(c,shade,6,-18,2,3);}
+    if(category==='artifact'){facet(c,shine,[[-5,-15],[0,-20],[5,-15],[0,-10]]);rect(c,light,-1,-17,2,3);}
+    if(category==='console'){plate(c,-11,-23,23,13,dark,base);wave(c,-8,-17,16,2,0,false,now,shine);}
+    if(s.accessoryType==='antenna'){rect(c,ink,8,-38,3,14);plate(c,6,-40,7,6,shine);}
+    else if(s.accessoryType==='crest'){leaf(0,-23,-8,-14,4);}
+    else if(s.accessoryType==='band'){plate(c,-12,-12,25,6,shade,shine);}
+    if(s.hasGlow)beacon(c,2,-19,shine,now);
+  }
+  function drawProceduralEntity(c,x,y,s={}){
+    sprite(c,x,y,()=>{
+      const ratio=(s.size||38)/38;c.scale(ratio,ratio);
+      shadow(c,30);body(c,s,s.now||0);
     });
   }
-  function drawChoice(c,x,y,{role,name,accent=teal,shape:form,visualStyle,now=0,side=0,icon}){
+  function drawProceduralProp(c,x,y,s={}){
+    const item=s.item||s,kind=propKind(item,s.sceneType);
+    const silhouette=forms[item.category]||({planter:'branched',coral:'branched',barrel:'vessel',crate:'vessel',relay:'spire',barrier:'domed'})[kind];
+    const category=({planter:'organic',coral:'organic',barrel:'artifact',crate:'construct',relay:'console',barrier:'construct'})[kind];
+    sprite(c,x,y,()=>{
+      shadow(c,34);
+      if(s.image){c.drawImage(s.image,-18,-32,36,36);return;}
+      if(kind==='crate'&&!item.silhouette&&!item.category){
+        plate(c,-17,-23,34,26,item.primaryColor||'#907658',s.accent);
+        facet(c,dark,[[-16,-21],[-9,-27],[15,-27],[17,-23],[10,-19],[-16,-19]]);
+        rect(c,edge,-10,-25,23,2);
+        for(const hx of [-14,8]){
+          plate(c,hx,-20,6,22,dark,edge);
+          rect(c,light,hx+2,-17,2,2);rect(c,copper,hx+2,-3,2,2);
+        }
+        for(const hy of [-16,-9])rect(c,'#332b32',-8,hy,16,2);
+        plate(c,-4,-14,8,7,steel,light);rect(c,item.accentColor||s.accent||amber,-2,-12,4,2);
+      }else body(c,{category,silhouette,primaryColor:s.palette?.horizonPrimary,secondaryColor:s.palette?.horizonSecondary,hasGlow:kind==='coral',
+        accentColor:s.accent||s.palette?.accentGlow,...item},s.now||0);
+      if(kind==='planter'||kind==='coral')plate(c,-14,-6,29,9,item.primaryColor||steel,s.accent);
+    });
+  }
+  function drawChoice(c,x,y,{role,name,accent=teal,shape:form,visualStyle,now=0,side=0,icon,entity={}}){
     sprite(c,x,y,()=>{
       shadow(c,36);housing(c,form,visualStyle,accent);
       if(role==='dial'){
@@ -320,9 +399,10 @@ const ProceduralSprites = (() => {
         plate(c,-23,-7,46,13,dark,accent);
         for(const dx of [-21,16])plate(c,dx,-21,6,19,steel);
         if(icon){
-          const frame=Math.min(icon.naturalWidth,icon.naturalHeight);
-          c.drawImage(icon,0,0,frame,frame,-15,-33,30,30);
-        }else drawSpecimenFallback(c,0,-3,{name,accent,size:28,now});
+          const h=icon.naturalHeight,w=icon.naturalWidth>=2*h?h:icon.naturalWidth;
+          const scale=Math.min(37/w,38/h);
+          c.drawImage(icon,0,0,w,h,-w*scale/2,-4-h*scale,w*scale,h*scale);
+        }else{c.save();c.translate(0,-4);body(c,{name,accent,...entity},now);c.restore();}
       }
       if(form==='round'||form==='orb')beacon(c,14,-17,accent,now);
       if(visualStyle==='striped'||form==='stack')for(let i=0;i<3;i++)rect(c,accent,-11+i*7,1,4,2);
@@ -379,6 +459,6 @@ const ProceduralSprites = (() => {
     occupied.push(box);c.restore();return box;
   }
   return {drawChoice,drawTerminalConsole,drawEmitterTower,drawScannerPad,drawControlStation,drawSwitchPad,drawFilterNode,drawGroundSink,
-    drawVentGrate,drawPropObstacle,drawHandlerAvatar,drawSignalPulse,drawSpecimenFallback,drawWorldLabel,drawConduit};
+    artScale,footprint,visualFor,drawVentGrate,drawProceduralProp,drawPropObstacle:drawProceduralProp,drawHandlerAvatar,drawSignalPulse,drawProceduralEntity,drawSpecimenFallback:drawProceduralEntity,drawWorldLabel,drawConduit};
 })();
 if(typeof module!=='undefined')module.exports=ProceduralSprites;

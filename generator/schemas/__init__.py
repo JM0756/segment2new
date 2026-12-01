@@ -33,6 +33,18 @@ def level_schema(source):
     schema = inline_schema(source / "config_schema.json")
     properties = schema["properties"]
     plan = _document(source.parents[1] / "floor_plans.json")[properties["archetype"]["const"]]
+    visuals = properties["environment"]["properties"]["entities"]["items"]["properties"]
+    def extend_descriptors(node):
+        if isinstance(node, list):
+            for child in node:
+                extend_descriptors(child)
+        if isinstance(node, dict):
+            fields = node.get("properties", {})
+            if "visualStyle" in fields:
+                fields.update(visuals)
+            for child in node.values():
+                extend_descriptors(child)
+    extend_descriptors(schema)
     fixtures = properties["environment"]["properties"]["fixtures"]["properties"]
     if "nodes" in plan:
         node_schema = fixtures["nodes"]["additionalProperties"]
