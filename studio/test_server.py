@@ -150,6 +150,13 @@ def test_save_and_delete_draft_with_procedural_background(tmp_path,monkeypatch,a
     status,draft = request('api/generate',dict(game=game,topic='Samples',theme='Space lab',sprites=not animated,animated_sprites=animated))
     assert image_client.animate.call_count==(2 if animated else 0)
     assert status==200 and set(draft['levels'])=={1,2,3}
+    assert client.complete.call_count == 1
+    assert 'Derived from the accepted level' not in draft['message']
+    for url in draft['levels'].values():
+        sibling=json.loads((tmp_path/url[1:]).read_text())
+        for key in ('palette','platform','entities','sceneType'):
+            assert sibling['environment'][key] == draft['config']['environment'][key]
+        assert sibling['theme']['sprites'] == draft['config']['theme']['sprites']
     assert draft['config'] == json.loads((tmp_path/draft['config_path'][1:]).read_text())
     assert draft['config']['environment']['fixtures']['nodes']['emit']['role'] == 'emitter'
     assert all(url.startswith('/generated/.tmp/') for url in draft['levels'].values())

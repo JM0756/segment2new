@@ -68,13 +68,8 @@ function renderPipeline(){
     ArcadeProgress.record(gameId,tier,s.stars,s.score);
     report('ARCADE_PROGRESS',passed,s.snr);reported=true;emit(passed?'win':'fail');
   }
-  cleared.hidden=false;cleared.replaceChildren();
-  const title=document.createElement('h2'),summary=document.createElement('p');
-  title.textContent=passed?'STAGE '+tier+' CLEARED!':'CORE OVERLOAD';
-  summary.textContent=(passed?'★'.repeat(s.stars)+'☆'.repeat(3-s.stars)+' · ':'')+'Wave Score '+s.score+' · Total Score '+total+' · SNR '+s.snr+'%';
-  cleared.append(title,summary);
-  if(passed&&tier<lastLevel)cleared.append(button('NEXT LEVEL',advance));
-  cleared.append(button(passed&&s.stars<3?'REPLAY STAGE FOR 3 STARS':'RETRY STAGE',()=>start(config,configPath)),button('STAGE SELECT',quitToMenu));
+  showStageResult({heading:passed?'STAGE '+tier+' CLEARED!':'CORE OVERLOAD',stars:s.stars,
+    summary:t.title,status:'Signal quality · SNR '+s.snr+'%',score:'Wave Score '+s.score+' · Total Score '+total});
 }
 function pipelineFrame(dt,now){
   const s=round.state,t=config.theme,w=mapWidth(),h=floorHeight();
@@ -109,7 +104,18 @@ function pipelineFrame(dt,now){
     $('buffer'+i).value=s.buffers[i];$('buffer'+i).max=s.total;
     $('heat'+i).value=s.heat[i];
   }
-  $('detail').textContent=Object.entries(s.switches).map(([id,v])=>id+' '+(['FLT','INV'].includes(id)?(v?'ON':'OFF'):round.state.exits[id][v].toUpperCase())).join(' · ');
+  const switches=['A','B','C','FLT','INV'].filter(id=>id in s.switches).map(id=>{
+    const value=s.switches[id];
+    const names={A:['LEFT','RIGHT','DOWN'],B:['PASS','DOWN'],C:['RIGHT','DOWN']};
+    return id+': '+(names[id]?.[value]??(value?'ON':'OFF'));
+  });
+  const detail=$('detail'),state=switches.join(' · ');
+  if(detail.getAttribute('aria-label')!==state){
+    detail.setAttribute('aria-label',state);
+    detail.replaceChildren(...switches.map(label=>{
+      const pill=document.createElement('span');pill.textContent=label;return pill;
+    }));
+  }
   const next=round.lookahead();
   for(let i=0;i<2;i++){
     const p=next[i],screen=$('wave'+i),g=screen.getContext('2d');
@@ -117,7 +123,8 @@ function pipelineFrame(dt,now){
     const band=p?.band;
     const channel=[t.lowLabel,t.highLabel][band];
     const frequency=['LOW / SINE','HIGH / TWIN','NOISE / JAGGED'][band];
-    const label=channel&&channel.toUpperCase()!==frequency?channel+' · '+frequency:frequency;
+    const canonical=value=>value.toUpperCase().replace(/[^A-Z0-9]/g,'');
+    const label=channel && canonical(channel)!==canonical(frequency)?channel:frequency;
     $('next'+i).textContent='NEXT '+(i+1)+' · '+(p?label+(p.dirty?' + STATIC':'')+' · '+p.eta.toFixed(1)+'s TO SWITCH':'—');
     if(p)waveform(g,0,12,100,8,band,p.dirty,s.time,band===1?t.highColor:t.lowColor);
   }

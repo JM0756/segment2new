@@ -53,9 +53,9 @@ def test_first_pass(tmp_path, game):
     path, record, client = run(tmp_path, ["```json\n" + json.dumps(cfg) + "\n```"], game)
     prompt = json.loads(client.complete.call_args.args[0][1]["content"])
     assert "$ref" not in json.dumps(prompt["config_schema"])
-    for name in ("default", "levels"):
-        fixture = ARCADE / game / "source" / f"{name}.json"
-        assert prompt[name] == json.loads(fixture.read_text())
+    assert "default" not in prompt and "levels" not in prompt
+    assert set(prompt["config_schema"]["properties"]["mechanics"]["properties"]) >= cfg["mechanics"].keys()
+    assert sum(len(m["content"].encode()) for m in client.complete.call_args.args[0]) < 3500
     saved = json.loads(path.read_text())
     if game == "Signal-Sorter":
         for key in "emitterLabel coreALabel coreBLabel sinkLabel lowLabel highLabel lowColor highColor".split():
@@ -75,9 +75,9 @@ def test_validator_error_is_returned_verbatim(tmp_path):
     bad = copy.deepcopy(cfg)
     bad["theme"]["title"] = 42
     path, row, client = run(tmp_path, [json.dumps(bad), json.dumps(cfg)])
-    repair = client.complete.call_args.args[0][-2]["content"]
+    repair = json.loads(client.complete.call_args.args[0][1]["content"])["validation_error"]
     assert "schema_validation_error:\nFAIL" not in repair  # validator prints raw error lines
-    assert "schema_validation_error:\n42 is not of type 'string'\n" in repair
+    assert "42 is not of type 'string'" in repair
     assert path and row["attempts"] == 2 and not row["first_pass_success"]
     assert row["failure_categories"] == ["schema_validation_error"]
 
@@ -98,7 +98,7 @@ def test_pair(tmp_path):
     cfg["mechanics"]["order"].append(1)
     second, row, client = run(tmp_path, [json.dumps(cfg)], "Search-Desk", 2, first)
     assert row["is_regeneration"]
-    assert json.loads(client.complete.call_args.args[0][1]["content"])["accepted_level_1"] == json.loads(first.read_text())
+    assert json.loads(client.complete.call_args.args[0][1]["content"])["current_game"]["title"] == json.loads(first.read_text())["theme"]["title"]
     assert json.loads(second.with_suffix(".meta.json").read_text())["source_level1_file"] == str(first.relative_to(tmp_path))
 
 
@@ -144,7 +144,7 @@ def test_gateway_request(monkeypatch, base):
     assert LLMClient().complete([]) == "ok"
     assert send.call_args.args[0] == "http://localhost:3001/v1/chat/completions"
     args = send.call_args.kwargs
-    assert args["timeout"] == (10.0, 90.0)
+    assert args["timeout"] == 25
     assert args["headers"]["Authorization"] == "Bearer test-key"
     assert args["headers"]["User-Agent"] == "ur2phd-generator/1.0"
     assert args["json"]["model"] == "auto" and args["json"]["max_tokens"] == 1400
@@ -172,8 +172,9 @@ def test_bundle_timeout_still_builds_three_valid_tiers(tmp_path, monkeypatch, ga
     client = LLMClient()
     first = generate(client,game,"Science","Forest",1,**opts)
     paths = [first] + [generate(client,game,"Science","Forest",n,previous=first,**opts) for n in (2,3)]
-    assert send.call_count == 2
-    assert len({json.loads(p.read_text())["theme"]["environment"]["layout"] for p in paths}) == 3
+    assert send.call_count == 1
+    assert send.call_args.kwargs["json"]["response_format"] == {"type":"json_object"}
+    assert len({json.loads(p.read_text())["theme"]["environment"]["layout"] for p in paths}) == 1
 
 
 def test_partial_bundle_uses_one_completion(tmp_path):
@@ -322,7 +323,7 @@ def test_chat_refine_post_repairs_setting(tmp_path, monkeypatch, recover):
     cfg["theme"]["setting"] = "Compare the speakeasy ledger with the witness account."
     client = Mock(model="test")
     invalid = json.dumps({"archetype": "invalid"})
-    client.complete.side_effect = [invalid, json.dumps(cfg)] if recover else [invalid]*3
+    client.complete.return_value = json.dumps(cfg) if recover else invalid
     monkeypatch.setattr(server, "ROOT", tmp_path)
     monkeypatch.setattr(server, "catalog", lambda: [dict(game=game, levels={1:path})])
     monkeypatch.setattr(server, "LLMClient", lambda: client)
@@ -336,16 +337,14 @@ def test_chat_refine_post_repairs_setting(tmp_path, monkeypatch, recover):
     handler.respond = Mock()
     handler.do_POST()
     status, result = handler.respond.call_args.args
-    assert result["ok"] is recover
-    messages = client.complete.call_args_list[0].args[0]
-    assert any("schema_validation_error" in m["content"] for m in messages)
+    assert status == 200 and result["ok"]
+    client.complete.assert_called_once()
+    assert result["config"]["environment"]["sceneType"] == "noir_street"
+    assert json.loads((tmp_path/result["config_path"][1:]).read_text()) == result["config"]
     if recover:
-        assert status == 200 and result["config"]["environment"]["sceneType"] == "noir_street"
         assert {key:result["config"][key] for key in cfg} == cfg
-        assert json.loads((tmp_path/result["config_path"][1:]).read_text()) == result["config"]
     else:
-        assert status == 502 and "3 attempts" in result["error"]
-        assert client.complete.call_count == 3
+        assert "failed validation" in result["message"]
 
 
 def test_dynamic_feature_names(tmp_path):
@@ -965,8 +964,7 @@ def test_all_required_ui_defaults_without_any_copy_container(tmp_path):
     assert record["first_pass_success"] and client.complete.call_count==1
 
 
-@pytest.mark.parametrize("attempt", [1, 2, 3])
-def test_generate_post_normalizes_wrapped_replies_before_validation(tmp_path, monkeypatch, attempt):
+def test_generate_post_normalizes_wrapped_replies_before_validation(tmp_path, monkeypatch):
     from email.message import Message
     from studio import server
 
@@ -980,7 +978,7 @@ def test_generate_post_normalizes_wrapped_replies_before_validation(tmp_path, mo
     levels[1]["controls"] = {"labels": {"begin": "Start the second survey"}}
     response = {"game": {"ui": {"theme": {"guide": "Wildlife guide"}}, "levels": levels}}
     client = Mock(model="test")
-    client.complete.side_effect = ['{"archetype":"invalid"}']*(attempt-1) + [json.dumps(response)]
+    client.complete.return_value = json.dumps(response)
     monkeypatch.setattr(server, "ROOT", tmp_path)
     monkeypatch.setattr(server, "LLMClient", lambda: client)
     body = json.dumps({"game": game, "topic": "Wildlife", "theme": "Wildlife reserve"}).encode()
@@ -995,7 +993,7 @@ def test_generate_post_normalizes_wrapped_replies_before_validation(tmp_path, mo
     handler.do_POST()
     status, result = handler.respond.call_args.args
     assert status == 200, result
-    assert client.complete.call_count == attempt
+    assert client.complete.call_count == 1
     for tier, url in result["levels"].items():
         path = tmp_path/url.lstrip("/")
         config = json.loads(path.read_text())
@@ -1005,7 +1003,7 @@ def test_generate_post_normalizes_wrapped_replies_before_validation(tmp_path, mo
         if tier == 2:
             assert config["theme"]["begin"] == "Start the second survey"
         metadata = json.loads(path.with_suffix(".meta.json").read_text())
-        assert metadata["attempts"] == (attempt if tier == 1 else 1)
+        assert metadata["attempts"] == 1
 
 
 @pytest.mark.parametrize("suffix", [" · reactor-core", " space-station architecture"])
@@ -1112,7 +1110,7 @@ def test_classifier_visual_bundle(tmp_path, setting, expected):
         env,title=config["environment"],config["titleScreen"]
         assert (env["weather"]["type"],env["particles"]["type"],env["platform"]["material"],title["fontStyle"],title["artStyle"])==expected
         assert title["catchyTitle"]==setting.title() and title["divisionBadge"]=="SURVEY TEAM"
-        assert env["weather"]["angle"]==(-21 if level==1 else -13) and env["platform"]["bayRightAccent"]=="#aa9933"
+        assert env["weather"]["angle"]==-21 and env["platform"]["bayRightAccent"]=="#aa9933"
     client.complete.assert_called_once()
 
 def test_compact_classifier_labels(tmp_path):
@@ -1142,8 +1140,8 @@ def test_empty_generation_uses_valid_theme_fallback(tmp_path, monkeypatch, bundl
     assert config["environment"]["weather"]["type"] == "snow"
     assert config["theme"]["featureLabels"]["green"] == "Amber Pollen"
     assert "fallback_reason" in json.loads(path.with_suffix(".meta.json").read_text())
-    assert client.complete.call_count == 3
-    assert [call.args for call in pause.call_args_list] == [(1.5,), (3.,)]
+    assert client.complete.call_count == (1 if bundled else 3)
+    assert [call.args for call in pause.call_args_list] == ([] if bundled else [(1.5,), (3.,)])
 
 
 def test_empty_generation_retries_then_uses_gateway_config(tmp_path, monkeypatch):
@@ -1251,7 +1249,7 @@ def test_offline_sorter_honors_prompt_and_keeps_identity_across_tiers(tmp_path, 
         assert "Dockside Sample Intake" not in json.dumps(config) and "Space Lab" not in json.dumps(config)
         if revision and output == path:
             assert config["mechanics"] == revision["mechanics"]
-    assert client.complete.call_count == 3
+    client.complete.assert_called_once()
     send.assert_not_called()
 
 
@@ -1376,7 +1374,7 @@ def test_empty_gateway_keeps_domain_identity_and_mechanics_without_images(tmp_pa
             assert any(term in theme["tutorial"] for term in [theme["environment"]["setting_name"], *names])
         assert "Space Lab" not in path.read_text() and ".png" not in path.read_text()
         assert set(json.loads(path.with_suffix(".meta.json").read_text())["asset_providers"].values()) == {"procedural"}
-    assert client.complete.call_count == 3
+    client.complete.assert_called_once()
     send.assert_not_called()
     assert "402" not in capsys.readouterr().err
 
@@ -1458,8 +1456,9 @@ A misty conservatory.'''
             assert t["options"] == ["Silver Fern","Clockwork Moth"]
             assert [t["featureLabels"][k] for k in ("round","spiky","green","red")]==["Veined Leaves","Brass Wings","Amber Glow","Copper Dust"]
     assert client.complete.call_count == 1
-    for key in ("anchors","palette","weather"):
-        assert len({json.dumps(cfg["environment"][key],sort_keys=True) for cfg in stages}) == 3
+    assert len({json.dumps(cfg["environment"]["anchors"],sort_keys=True) for cfg in stages}) == 3
+    for key in ("sceneType","palette","weather","particles","platform"):
+        assert all(cfg["environment"][key] == stages[0]["environment"][key] for cfg in stages)
     first_m,_,third_m = [cfg["mechanics"] for cfg in stages]
     assert {"classifier":lambda:third_m["training_pool"]["bias_strength"] != first_m["training_pool"]["bias_strength"],
             "sorter":lambda:third_m["pace"] > first_m["pace"],
@@ -1470,7 +1469,7 @@ A misty conservatory.'''
             "neighbors":lambda:third_m["k"] > first_m["k"]}[stages[2]["archetype"]]()
 
 
-def test_starting_at_night_preserves_authored_geometry_and_daylight(tmp_path):
+def test_starting_at_tier_three_preserves_authored_geometry_and_art(tmp_path):
     client = Mock(model="test")
     environment = {"anchors": {"entry": [.61, .24]}, "palette": {"skyTop": "#667788"},
                    "weather": {"intensity": .6, "angle": 17}}
@@ -1481,9 +1480,9 @@ def test_starting_at_night_preserves_authored_geometry_and_daylight(tmp_path):
     dark, light = [json.loads(p.read_text())["environment"] for p in (night, day)]
     assert light["anchors"]["entry"] == dark["anchors"]["entry"] == [.61, .24]
     assert light["anchors"]["checkpoint"] != dark["anchors"]["checkpoint"]
-    assert dark["palette"]["skyTop"] != light["palette"]["skyTop"] == "#667788"
+    assert dark["palette"]["skyTop"] == light["palette"]["skyTop"] == "#667788"
     assert light["weather"]["angle"] == 17
-    assert light["weather"]["intensity"] == pytest.approx(.6 * .42)
+    assert light["weather"]["intensity"] == pytest.approx(.6)
 
 
 def test_quoted_class_names_keep_internal_separators_together():
@@ -1557,7 +1556,7 @@ def test_all_tiers_normalize_custom_cues_before_schema_validation(tmp_path, game
                                             "custom_tempo": [1, n], "pulse": f"rhythm {n}"}
         assert cfg["environment"]["entities"][0]["features"] == {"texture":"smooth", "ash_spark":n, "pulse":False}
         platform = cfg["environment"]["platform"]
-        assert platform["material"] == ("brushed metal" if n == 3 else {"name": f"Slate {n}"})
+        assert platform["material"] == {"name":"Slate 1"}
         assert cfg["environment"]["weather"]["pulseHz"] == 2
     client.complete.assert_called_once()
 
@@ -1565,7 +1564,7 @@ def test_all_tiers_normalize_custom_cues_before_schema_validation(tmp_path, game
 @pytest.mark.parametrize("game", ARCHETYPES)
 def test_invalid_upper_tiers_use_local_progression_and_finish_bundle(tmp_path, game):
     client = Mock(model="test")
-    invalid = {"titleScreen": {"fontStyle": "unavailable"}}
+    invalid = {"mechanics": {"invalid": 1}, "archetype": "unavailable"}
     client.complete.return_value = json.dumps({"level1": {"theme":{"title":"Amber Watch"}},
                                               "level2":invalid,"level3":invalid})
     opts = dict(root=tmp_path, log=tmp_path/"log", bundle={}, raise_on_failure=True)
@@ -1629,3 +1628,70 @@ def test_campaign_architecture_and_retired_vent_data(tmp_path, game, architectur
     assert record["first_pass_success"]
     assert "hazards" not in saved["world_physics"]
     assert saved["environment"]["architecture"] == architecture
+
+
+@pytest.mark.parametrize("game", ARCHETYPES)
+def test_gateway_prompt_budget_includes_schema_revision_and_unicode_user_input(game):
+    from generator.prompts import build_messages
+    from jsonschema import Draft202012Validator
+    source = ARCADE/game/"source"
+    prior = default(game)
+    prior["theme"]["options"] = ["🌙" * 3000]
+    for bundled in (False, True):
+        messages = build_messages(source, game, "漢" * 100, "🌙" * 5000 + "keep the named terminals",
+                                  2, prior, True, bundle=bundled, revision=True, repair="invalid " * 80)
+        serialized = json.dumps(messages, ensure_ascii=False, separators=(",", ":")).encode()
+        # UTF-8 bytes upper-bound byte-pair tokens, including punctuation and role framing.
+        assert len(serialized) < 3500
+        spec = json.loads(messages[1]["content"])
+        Draft202012Validator.check_schema(spec["config_schema"])
+        assert spec["request"].endswith("keep the named terminals")
+        assert "description" not in spec["config_schema"] and "default" not in spec
+
+
+def test_offline_sections_keep_quoted_names_and_prefer_the_declared_setting():
+    request = '''Classes:
+- Class A: “Coral Scout” (field team)
+- Class B: “Moss Keeper” (local team)
+True Causal Signals:
+Coral Scout: "Round Seal"
+Moss Keeper: "Ribbed Seal"
+Spurious Shortcuts:
+Trim: "Gold" / "Silver"
+Setting: A Victorian railway station'''
+    assert cli.prompt_classes(request) == ["Coral Scout","Moss Keeper"]
+    assert cli.scene_from(request) == "noir_street"
+    cues = cli.requested_traits(request, cli.prompt_classes(request))
+    assert cues["true"] == ["Round Seal","Ribbed Seal"]
+    assert cues["spurious"] == ["Gold","Silver"]
+    sorter = default("Signal-Sorter")
+    cli.apply_local_prompt(sorter, 'Terminals: “Salt and Pepper” / “Aqua Nova”. Setting: an aquatic station.',
+                           None, "", 1)
+    assert [sorter["theme"][k] for k in ("coreALabel","coreBLabel")] == ["Salt And Pepper","Aqua Nova"]
+    assert sorter["environment"]["sceneType"] == "abyssal_reef"
+
+
+@pytest.mark.parametrize("game", ["Feature-Classifier","Signal-Sorter"])
+def test_level_one_art_wins_conflicting_tier_patches_even_when_revision_opens_at_level_two(tmp_path, game):
+    client = Mock(model="test")
+    visuals = {"sceneType":"abyssal_reef","palette":{"skyTop":"#123456"},
+               "entities":[{"category":"organic","silhouette":"branched","primaryColor":"#abccad"}],
+               "platform":{"deckFill":"#345678"}}
+    conflict = {"sceneType":"space_observatory","palette":{"skyTop":"#abbccc"},
+                "entities":[{"category":"construct","silhouette":"biped"}],
+                "platform":{"deckFill":"#334411"}}
+    client.complete.return_value = json.dumps({"level1":{"environment":visuals}, "level2":{"environment":conflict},
+                                               "level3":{"environment":conflict}})
+    opts = dict(root=tmp_path, log=tmp_path/"log", bundle={}, raise_on_failure=True)
+    original = cli.tier_default(ARCADE/game/"source",2)
+    anchor = generate(client,game,"Science","Tide survey",2,revision=original,instruction="Use a reef",**opts)
+    paths = [generate(client,game,"Science","Tide survey",tier,previous=anchor,**opts) for tier in (1,3)]
+    configs = [json.loads(p.read_text()) for p in [anchor,*paths]]
+    for cfg in configs:
+        env = cfg["environment"]
+        assert env["sceneType"] == "abyssal_reef" and env["palette"]["skyTop"] == "#123456"
+        assert env["platform"]["deckFill"] == "#345678"
+        assert env["entities"] == configs[0]["environment"]["entities"]
+        assert env["entities"][0]["silhouette"] == "branched"
+    assert len({json.dumps(c["mechanics"]) for c in configs}) == 3
+    client.complete.assert_called_once()

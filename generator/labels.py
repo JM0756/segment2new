@@ -3,7 +3,7 @@ import re
 
 HEADINGS = {
     "classes": ("classes", "entities", "groups", "outcomes", "verdicts", "routes", "documents", "options", "terminals"),
-    "true": ("causal traits", "causal features", "true features", "true feature", "true cues"),
+    "true": ("true causal signals", "causal signals", "causal traits", "causal features", "true features", "true feature", "true cues"),
     "spurious": ("spurious shortcuts", "spurious features", "spurious feature", "spurious cues", "distractors"),
     "environment": ("environment", "setting", "theme"),
     "title": ("title", "game title"),
@@ -56,6 +56,9 @@ def listed_names(body):
                 start = token.end()
         entries.append(line[start:])
         for entry in entries:
+            quoted = LIST_TOKENS.search(entry)
+            if quoted and quoted.lastgroup == "quoted" and not re.search(r"\w", entry[:quoted.start()]):
+                entry = quoted.group()[1:-1]
             label = clean_label(re.split(r"\s+[-–—]\s+|:", entry, maxsplit=1)[0])
             if label and label not in names:
                 names.append(label)

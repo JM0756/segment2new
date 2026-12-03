@@ -233,10 +233,6 @@ function cards(){
     for(const [tag,text] of [['span',cat],['strong',saved(i)?i.title:title],['p',desc]]){
       const el=document.createElement(tag);el.textContent=text;if(tag==='span')el.className='category';body.append(el);
     }
-    if(i.game==='Signal-Sorter'){
-      const icon=document.createElement('canvas');icon.width=18;icon.height=16;icon.className='sorter-mascot';
-      icon.setAttribute('aria-hidden','true');glyph(icon.getContext('2d'),0,0,'#8ae1b4',2);body.append(icon);
-    }
     b.append(art,body);return b;
   }));
   const custom=items.filter(saved);$('savedList').replaceChildren(...custom.map(i=>{
@@ -330,7 +326,21 @@ $('fullscreen').onclick=async()=>{
   try{if(document.fullscreenElement)await document.exitFullscreen();else await $('play').requestFullscreen();}
   catch{$('status').textContent='Fullscreen is unavailable in this browser.';}
 };
+let stageFullscreen=false;
+window.addEventListener('keydown',e=>{
+  // Fullscreen controls live in the parent document; game keys normally go to its iframe.
+  if(stageFullscreen && active && e.key.toLowerCase()==='p' && !e.repeat && !e.ctrlKey && !e.altKey && !e.metaKey &&
+      !e.target.matches('input,textarea,[contenteditable=true]')){
+    e.preventDefault();
+    $('stage').contentWindow.postMessage({type:'ARCADE_TOGGLE_PAUSE',run:runId},location.origin);
+  }
+});
 document.addEventListener('fullscreenchange',()=>{
+  const playingFullscreen=document.fullscreenElement===$('play');
+  if(stageFullscreen && !playingFullscreen && active){
+    $('stage').contentWindow.postMessage({type:'ARCADE_FULLSCREEN_EXIT',run:runId},location.origin);
+  }
+  stageFullscreen=playingFullscreen;
   closeChat();
   $('stage').focus();
   const full=Boolean(document.fullscreenElement);

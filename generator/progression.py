@@ -14,7 +14,7 @@ def stage_environment(config, plan, level):
     for i, (role, (x, y)) in enumerate(plan["anchors"].items()):
         if role in anchors:
             continue
-        # Stagger the approaches at dusk, then switch the depth of the action sites at night.
+        # Stagger the approaches in stage two and reverse their depth in stage three.
         if level == 2:
             x += .055 if i % 2 else -.045
             y = .1 + .79*y + (.09 if i == 2 else 0)
@@ -22,18 +22,6 @@ def stage_environment(config, plan, level):
             x = .08 + .84*x
             y = .93 - .81*y
         anchors[role] = [round(x, 3), round(y, 3)]
-    amount = (0, .19, .58)[level-1]
-    tint = ("#ffffff", "#aa7966", "#171b52")[level-1]
-    for key in ("skyTop", "skyBottom", "horizonPrimary", "horizonSecondary"):
-        env["palette"][key] = mix(env["palette"][key], tint, amount)
-    weather = env["weather"]
-    weather["intensity"] = round(min(1, weather["intensity"]*(.42, 1, 1.35)[level-1]), 3)
-    if level > 1 and weather["type"] == "none":
-        weather["type"] = "dust"
-    if level > 1:
-        weather["angle"] += 8 if level == 2 else -28
-    if level == 3:
-        env["platform"]["deckFill"] = mix(env["platform"]["deckFill"], tint, .26)
 
 
 def entity_visuals(config):
@@ -54,8 +42,16 @@ def entity_visuals(config):
         cues = feature.get("values", []) if isinstance(feature, dict) else []
         clues = name + " " + (cues[slot] if slot < len(cues) else "")
         seed = hashlib.sha256((theme["title"] + clues).encode()).digest()
+        local_forms = {"noir_street": ("biped","vessel"), "conservatory": ("branched","domed"),
+                       "abyssal_reef": ("domed","branched")}.get(env["sceneType"])
+        fallback = groups[seed[0] % len(groups)]
+        if local_forms:
+            form = local_forms[slot % 2]
+            fallback = ({"branched":"organic","domed":"creature","vessel":"artifact","biped":"creature"}[form],form,"")
         category, form, _ = next((group for group in groups if re.search(group[2], clues, re.I)),
-                                 groups[seed[0] % len(groups)])
+                                 fallback)
+        if re.search(r"detective|agent|worker|diver|botanist|sailor|ranger|pilot", name, re.I):
+            category, form = "creature", "biped"
         visual = dict(category=category, silhouette=form, primaryColor=theme.get("palette", {}).get(
             "team"+str(slot%2), mix(palette["horizonPrimary"], palette["accentGlow"], .38+slot%2*.27)),
             secondaryColor=palette["horizonSecondary"], accentColor=palette["accentGlow"],

@@ -11,7 +11,7 @@ dialog{border:1px solid var(--border);border-radius:12px;color:var(--text-primar
 @keyframes arrive{from{opacity:.2;transform:translateY(5px)}}@keyframes pulse{to{opacity:.4}}@keyframes bob{50%{transform:translateY(-3px)}}@media(max-width:720px){header{gap:6px}.controls{margin:0}#catalog{grid-template-columns:repeat(3,minmax(220px,1fr));overflow:auto;padding:4px}.tools{flex-wrap:wrap}#dock{padding:5px}header button{font-size:.8rem}main{padding:0 3vw 15px}}@media(prefers-reduced-motion:reduce){*,*:before{animation:none!important;transition:none!important;scroll-behavior:auto!important}.card:hover{transform:none}}
 
 .result:focus-visible{outline:3px solid var(--accent);outline-offset:3px}html{scroll-padding:1rem}textarea::placeholder{opacity:1}
-#catalog{grid-template-columns:repeat(4,minmax(0,1fr))}.card-body{position:relative}.sorter-mascot{position:absolute;right:12px;top:12px;width:18px;image-rendering:pixelated}
+#catalog{grid-template-columns:repeat(2,minmax(0,1fr))}.card-body{position:relative}
 .saved-game{display:grid;gap:4px}.saved-game>button:last-child{justify-self:end}
 .stage-fullscreen-root{position:relative;isolation:isolate}.stage-fullscreen-root iframe{width:100%;height:clamp(440px,64vh,740px)}
 #play:fullscreen{display:block;width:100vw;height:100vh;margin:0;padding:0;border:0}#play:fullscreen iframe{width:100%;height:100%}

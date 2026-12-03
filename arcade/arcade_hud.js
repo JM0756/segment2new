@@ -149,7 +149,7 @@ async function quitToMenu(){
   showStartScreen(config.titleScreen||{catchyTitle:config.theme.title,tagline:config.theme.hint,divisionBadge:'Arcade',fontStyle:'pixel_arcade',artStyle:'industrial_steel'});
 }
 function pauseGame(){
-  if(!round||!startScreen.hidden||$('modelAudit')?.open)return;
+  if(!round||!cleared.hidden||!startScreen.hidden||$('modelAudit')?.open)return;
   if(pausedAt!==null){resumeGame();return;}
   held.clear();pausedAt=performance.now();
   const title=document.createElement('h2'),tip=document.createElement('p');
@@ -164,26 +164,33 @@ function pauseGame(){
   pauseMenu.showModal();
 }
 pauseMenu.oncancel=e=>{e.preventDefault();resumeGame();};
-const menuButton=button('≡ MENU',pauseGame);menuButton.className='menu-toggle';
+const menuButton=button('≡ MENU',pauseGame);menuButton.title='Pause or resume (P / Esc)';menuButton.className='menu-toggle';
 document.querySelector('.playfield').append(menuButton,pauseMenu);
 function renderClear(){
   cleared.hidden=!passed||!view.done||guideStep>=0||Boolean(flight);
   if(cleared.hidden)return;
   const stars=view.stars??3,bonus=view.bonusPoints||0;
   const hits=Math.round(view.completed*view.accuracy/100);
-  const title=document.createElement('h2'),summary=document.createElement('p'),card=document.createElement('div');
-  title.textContent='STAGE '+tier+' CLEARED!';
-  summary.textContent=config.theme.title+' — '+hits+'/'+view.completed+' Field Test Passed';
-  card.className='stage-card';
-  const rating=document.createElement('strong'),status=document.createElement('b'),score=document.createElement('p');
-  rating.textContent='★'.repeat(stars)+'☆'.repeat(3-stars);
-  status.textContent=['','1-STAR PASS','2-STAR MODEL AUDIT RECOVERY','3-STAR CLEAN PASS'][stars];
-  score.textContent=view.points!=null?'Total Score '+view.points+' (includes +'+bonus+' curveball bonus)':'Field Test score '+hits+' / '+view.completed+' · '+view.accuracy+'%';
-  card.append(rating,status,score);
+  showStageResult({
+    heading:'STAGE '+tier+' CLEARED!', stars,
+    summary:config.theme.title+' — '+hits+'/'+view.completed+' Field Test Passed',
+    status:['','1-STAR PASS','2-STAR MODEL AUDIT RECOVERY','3-STAR CLEAN PASS'][stars],
+    score:view.points!=null?'Total Score '+view.points+' (includes +'+bonus+' curveball bonus)':'Field Test score '+hits+' / '+view.completed+' · '+view.accuracy+'%'
+  });
+}
+function showStageResult({heading,summary,status,score,stars}){
+  const title=document.createElement('h2'),description=document.createElement('p'),card=document.createElement('div');
+  const rating=document.createElement('strong'),outcome=document.createElement('b'),points=document.createElement('p');
   const replay=()=>start(config,configPath);
-  if(stars<3)card.append(button('Replay Stage for 3 Stars',replay));
-  const next=tier<lastLevel?button('NEXT LEVEL',advance):button('PLAY AGAIN',replay);
-  next.className='next-stage';cleared.replaceChildren();cleared.append(title,summary,next,card);
+  title.textContent=heading;description.textContent=summary;card.className='stage-card';
+  rating.textContent='★'.repeat(stars)+'☆'.repeat(3-stars);
+  rating.setAttribute('aria-label',stars+' of 3 stars');
+  outcome.textContent=status;points.textContent=score;card.append(rating,outcome,points);
+  const next=stars && tier<lastLevel?button('NEXT LEVEL',advance):button('RETRY STAGE',replay);
+  next.className='next-stage';
+  if(stars>0 && stars<3 && tier<lastLevel)card.append(button('REPLAY STAGE FOR 3 STARS',replay));
+  card.append(button('STAGE SELECT',quitToMenu));
+  cleared.hidden=false;cleared.replaceChildren();cleared.append(title,description,next,card);
 }
 let waves=[],sweepStart=-Infinity;
 const sweepProgress=now=>Math.min(1,Math.max(0,(now-sweepStart)/900));
@@ -897,7 +904,7 @@ $('skip').onclick=finishGuide;
 if($('slider'))$('slider').oninput=e=>action(()=>round.tune(Number(e.target.value)));
 window.addEventListener('keydown',e=>{
   if(!round||!startScreen.hidden)return;
-  if(e.key==='Escape'&&!$('modelAudit')?.open){if(!e.repeat){e.preventDefault();pauseGame();}return;}
+  if((e.key==='Escape'||e.key.toLowerCase()==='p'&&!e.target.matches('input,textarea,[contenteditable=true]')&&!e.ctrlKey&&!e.metaKey&&!e.altKey)&&!$('modelAudit')?.open){if(!e.repeat){e.preventDefault();pauseGame();}return;}
   if(pausedAt!==null||e.target.matches('input'))return;
   if(e.key==='?'&&!e.repeat){showGuide();return;}
   if($('modelAudit')?.open)return;
@@ -911,8 +918,24 @@ window.addEventListener('keydown',e=>{
 });
 window.addEventListener('keyup',e=>held.delete(e.key.toLowerCase()));
 window.addEventListener('blur',()=>held.clear());
+function pauseOnExit(){
+  if(pausedAt===null)pauseGame();
+}
+let wasFullscreen=Boolean(document.fullscreenElement);
+document.addEventListener('fullscreenchange',()=>{
+  const full=Boolean(document.fullscreenElement);
+  if(wasFullscreen&&!full)pauseOnExit();
+  wasFullscreen=full;
+});
 window.addEventListener('message',e=>{
-  if(parent===window||e.source!==parent||e.data?.type!=='LOAD_CONFIG'||origin&&e.origin!==origin)return;
+  if(parent===window||e.source!==parent)return;
+  if(e.data?.type==='ARCADE_FULLSCREEN_EXIT' || e.data?.type==='ARCADE_TOGGLE_PAUSE'){
+    if(e.origin!==location.origin || e.data.run!==params.get('run'))return;
+    if(e.data.type==='ARCADE_FULLSCREEN_EXIT')pauseOnExit();
+    else pauseGame();
+    return;
+  }
+  if(e.data?.type!=='LOAD_CONFIG'||origin&&e.origin!==origin)return;
   origin=e.origin;gameId=e.data.gameId||gameId;start(e.data.config,configPath);
 });
 fetch(configPath).then(r=>r.json()).then(c=>{if(!generation)return start(c,configPath);}).catch(e=>{($('subject')||$('callout')).textContent='Unable to load activity: '+e.message;});

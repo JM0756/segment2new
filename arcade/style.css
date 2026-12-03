@@ -60,8 +60,8 @@ button:disabled{opacity:.55}
 .trait-wave{display:inline-block;width:3em;height:.8em;margin-left:.5em;vertical-align:middle}
 .stage-cleared{position:absolute;inset:0;display:grid;align-content:safe center;justify-items:center;gap:.55em;overflow:auto;padding:1rem;background:#073b32ed;color:white;text-align:center}
 .stage-cleared h2{font-size:clamp(1.35rem,4vw,3rem);letter-spacing:.03em}
-.stage-cleared .stage-card{display:grid;justify-items:center;gap:.35em;background:#102a28;padding:.65em 1.2em;border-radius:.6em}
-.stage-card strong{color:#ffdb78;font-size:1.25em}
+.stage-cleared .stage-card{display:grid;justify-items:center;gap:.35em;background:#102a28;padding:.8em 1.4em;border:1px solid #81b9a4;border-radius:.6em}
+.stage-card strong{color:#ffdb78;font-size:1.25em;letter-spacing:.15em}
 .stage-cleared .next-stage{border:0;border-radius:2em;padding:.5em 1.6em;background:white;color:#094132;font-weight:800}
 #learnedRule{padding:.65em .85em;background:#102321;border-left:3px solid #76d7bc;font-family:ui-monospace,monospace;overflow-wrap:anywhere}
 

@@ -354,7 +354,7 @@ def operation(endpoint, data):
                 if metadata.is_file():
                     options['inherited_providers'] = json.loads(metadata.read_text()).get('asset_providers')
             path = generate(client,game,topic,setting,level,revision=original,instruction=data['message'],**options)
-        # Keep character identities while generating a new arena per tier.
+        # Materialize siblings from the same response and campaign artwork.
         warnings = []
         for tier in (1,2,3):
             if tier != level:

@@ -8,11 +8,13 @@ class Element {
   style={setProperty(){}};
   get childElementCount(){return this.children.length;}
   append(...nodes){this.children.push(...nodes);}
-  replaceChildren(){this.children=[];}
+  replaceChildren(...nodes){this.children=nodes;}
   getContext(){return this.context;}
   clientWidth=560;clientHeight=245;
   toDataURL(){return "data:image/png;base64,";}
-  setAttribute(){}
+  attrs={};
+  setAttribute(k,v){this.attrs[k]=v;}
+  getAttribute(k){return this.attrs[k];}
   focus(){}
   showModal(){this.open=true;}
   close(){this.open=false;}
@@ -43,7 +45,8 @@ for(const dir of fs.readdirSync(base).filter(name=>fs.existsSync(base+'/'+name+'
       const parent={postMessage:(message,origin)=>{assert.equal(origin,'https://host.example');events.push(message.event);}};
       const document={createElement:()=>Object.assign(new Element(),{context:drawing}),documentElement:{style:{setProperty(){}}},
         querySelector(key){if(!elements.has(key)) elements.set(key,new Element());return elements.get(key);}};
-      let receive,keyDown,keyUp;
+      let receive,keyDown,keyUp,fullscreenChange;
+      document.addEventListener=(type,fn)=>{if(type==="fullscreenchange")fullscreenChange=fn;};
       const config=JSON.parse(fs.readFileSync(path+'default.json'));
       if (configPath !== 'default.json') {
         config.theme.backgroundImage='assets/scene.png';
@@ -64,7 +67,7 @@ for(const dir of fs.readdirSync(base).filter(name=>fs.existsSync(base+'/'+name+'
       const elementIds=new Set(Array.from(fs.readFileSync(path+'index.html','utf8').matchAll(/\bid="([^"]+)"/g),match=>match[1]));
       document.getElementById=key=>{if(!elementIds.has(key))return null;const el=document.querySelector(key);el.context=drawing;return el;};
       let frame;
-      const context=vm.createContext({location:{search},performance,requestAnimationFrame(fn){frame=fn;},document,parent,URLSearchParams,URL,Image,setTimeout,clearTimeout,
+      const context=vm.createContext({location:{search,origin:"http://localhost"},performance,requestAnimationFrame(fn){frame=fn;},document,parent,URLSearchParams,URL,Image,setTimeout,clearTimeout,
         window:{devicePixelRatio:2,location:{search,href:'http://localhost/arcade/'+dir+'/source/index.html'+search},addEventListener:(type,fn)=>{if(type==='message')receive=fn;if(type==='keydown')keyDown=fn;if(type==='keyup')keyUp=fn;}},
         fetch:async url=>{if(url==='../../floor_plans.json')return {json:async()=>require('../floor_plans.json')};requested=url;return {json:async ()=>config};}});
 
@@ -129,10 +132,26 @@ for(const dir of fs.readdirSync(base).filter(name=>fs.existsSync(base+'/'+name+'
       }
       const read=code=>vm.runInContext(code,context);
       const press=(key,code=key)=>keyDown({key,code,preventDefault(){},target:{matches:()=>false}});
+      function checkFullscreenPause(){
+        document.fullscreenElement=arena;fullscreenChange();
+        press('P');assert.ok(read('pauseMenu.open'));press('p');
+        document.fullscreenElement=null;fullscreenChange();assert.ok(read('pauseMenu.open'));
+        receive({source:parent,origin:'http://localhost',data:{type:'ARCADE_FULLSCREEN_EXIT',run:null}});
+        assert.ok(read('pauseMenu.open'));press('p');
+        assert.equal(read('pauseMenu.open'),false);
+      }
       if(dir==='Signal-Sorter'){
         assert.equal(read('startScreen.hidden'),false);
         read('startScreen.children[0].children[4].onclick()');
+        checkFullscreenPause();
         const time=performance.now();frame(time+50);
+        read("config.theme.lowLabel='Low Sine';config.theme.highLabel='High Twin'");
+        frame(time+60);
+        const next=elements.get('next0').textContent;
+        assert.match(next,/^NEXT 1 · (?:LOW \/ SINE|HIGH \/ TWIN)(?: \+ STATIC)? · [\d.]+s TO SWITCH$/);
+        const controls=elements.get('detail').children.map(p=>p.textContent);
+        assert.equal(controls[0],'A: LEFT');assert.ok(controls.includes('FLT: OFF'));
+        if(read('tier')>=2)assert.ok(controls.includes('B: PASS') && controls.includes('C: RIGHT'));
         const elapsed=read('round.state.time');
         press('Escape');frame(time+5000);assert.equal(read('round.state.time'),elapsed);
         assert.ok(read('pauseMenu.open'));press('Escape');assert.equal(read('pauseMenu.open'),false);
@@ -140,6 +159,11 @@ for(const dir of fs.readdirSync(base).filter(name=>fs.existsSync(base+'/'+name+'
         for(const win of [false,true]){
           read('Object.assign(round.state,{done:true,stars:'+Number(win)+'});render()');
           assert.match(read('cleared.children[0].textContent'),win?/CLEARED/:/OVERLOAD/);
+          const [,summary,primary,card]=read('cleared.children');
+          assert.ok(summary.textContent);assert.equal(primary.className,'next-stage');
+          assert.equal(primary.textContent,win?'NEXT LEVEL':'RETRY STAGE');
+          assert.equal(card.className,'stage-card');assert.match(card.children[1].textContent,/SNR/);
+          assert.equal(card.children[0].textContent,win?'★☆☆':'☆☆☆');
         }
         return;
       }
@@ -176,6 +200,7 @@ for(const dir of fs.readdirSync(base).filter(name=>fs.existsSync(base+'/'+name+'
         }
         intro.children[0].children[4].onclick();
       }else assert.equal(read('startScreen.hidden'),true);
+      if(dir==='Feature-Classifier')checkFullscreenPause();
       press('Escape');
       assert.ok(read('pauseMenu.open'));
       assert.deepEqual(Array.from(read('pauseMenu.children.slice(2)'),b=>b.textContent),
@@ -356,7 +381,7 @@ for(const dir of fs.readdirSync(base).filter(name=>fs.existsSync(base+'/'+name+'
           assert.equal(next.textContent,'NEXT LEVEL');
           assert.equal(card.children[0].textContent,'★★☆');
           assert.match(card.children[2].textContent,/Total Score .*curveball bonus/);
-          assert.equal(card.children[3].textContent,'Replay Stage for 3 Stars');
+          assert.equal(card.children[3].textContent,'REPLAY STAGE FOR 3 STARS');
         }
         assert.equal(read('view.stars'),followShortcut?2:3);
         assert.ok(actions.children.some(b=>b.textContent==='Next Level →'));

@@ -566,8 +566,8 @@ def unchanged_game(original, response):
 SCENES = {
     "alpine_night": ("alpine|mountain|snow|arctic|summit|glacier", "Alpine Summit", "grate", "#101936 #68649a #575982 #233952 #cdebf2"),
     "conservatory": ("conservatory|glasshouse|fern|botanic|forest|garden|orchard|woodland", "Glasshouse", "pavers", "#68a3a3 #fce3a5 #639877 #254f49 #ffe9a5"),
-    "noir_street": ("noir|detective|precinct|speakeasy|1920", "Midnight Precinct", "cobble", "#201f39 #936b76 #514256 #292c40 #ffcc80"),
-    "abyssal_reef": ("reef|ocean|abyss|underwater|marine|jellyfish", "Abyssal Reef", "tiles", "#277281 #0a203f #275666 #153749 #84e7d1"),
+    "noir_street": ("noir|detective|precinct|speakeasy|1920|victorian|historical", "Midnight Precinct", "cobble", "#201f39 #936b76 #514256 #292c40 #ffcc80"),
+    "abyssal_reef": ("reef|ocean|abyss|underwater|marine|jellyfish|aquatic|subsea", "Abyssal Reef", "tiles", "#277281 #0a203f #275666 #153749 #84e7d1"),
     "space_observatory": ("space|orbital|airlock|observatory", "Orbital Observatory", "grate", "#111733 #40365d #52476e #24283e #9be4e0"),
     "industrial_lab": ("industrial|laboratory|facility", "Industrial Lab", "tiles", "#293540 #677e82 #465861 #293941 #b3ecd9"),
 }
@@ -592,8 +592,8 @@ def discard_missing_art(config, directory):
 
 
 def scene_from(text):
-    setting = re.search(r"(?i)\b(?:set (?:it )?in|setting\s*[:=])\s*([^.!?;\n]+)", text)
-    clues = setting[1] if setting else text
+    setting = re.search(r"(?i)\b(?:set (?:it )?in|takes place in|setting\s*[:=])\s*([^.!?;\n]+)", text)
+    clues = sections(text).get("environment") or (setting[1] if setting else text)
     matches = [(match.start(), key) for key, spec in SCENES.items()
                if (match := re.search(spec[0], clues, re.I))]
     return min(matches)[1] if matches else None
@@ -604,7 +604,7 @@ def scene_palette(scene):
                     SCENES[scene][3].split()))
 
 
-QUOTED = r"""["“‘']([^"”’'\n]{1,90})["”’']"""
+QUOTED = r"""["“‘']((?:[^"“”‘’'\n]|(?<=\w)['’](?=\w)){1,90})["”’']"""
 NAME = r"[A-Z][\w’-]*(?:[ \t]+[A-Z][\w’-]*){0,4}"
 
 
@@ -650,7 +650,9 @@ def prompt_classes(text):
     label = "(" + NAME + ")"
     separator = r"\s*(?i:versus|vs\.?|and|from|or|/|,)\s*"
     prefix = r"(?i:\b(?:classes|classify|distinguish|classifying|sorting|sort)\s*(?:are|between)?\s*[:=]?\s*)"
+    destinations = r"(?i:\b(?:into|between|named|called|terminals?|cores?|classes)\s+(?:the\s+)?)"
     pair = (re.search(prefix + QUOTED + separator + QUOTED, text)
+            or re.search(destinations + QUOTED + separator + QUOTED, text)
             or re.search(prefix + label + separator + label, text)
             or (not fields and re.search(QUOTED + separator + QUOTED, text))
             or re.search(label + r"\s+(?i:versus|vs\.?)\s+" + label, text))
@@ -671,6 +673,8 @@ def named_field(text, field):
 
 def subject_label(request):
     place = re.search(r"(?i)\b(?:set (?:it )?in|takes place in|(?:setting|theme)\s*[:=]|about)\s+(?:an? |the )?([^.,;!\n]+)", request)
+    if place:
+        return clean_label(place[1], "Field")
     if fields := sections(request):
         for key in ("environment", "title"):
             if fields.get(key):
@@ -749,7 +753,8 @@ def apply_local_prompt(config, request, revision, title_hint, level=1):
         if themed:
             theme.update(setting=f"Route the carrier stream through {location}.", emitterLabel=f"{location} Emitter",
                          coreALabel=f"{location} A", coreBLabel=f"{location} B", sinkLabel=f"{location} Sink")
-        for key, name in zip(("coreALabel", "coreBLabel"), dict.fromkeys(cores or prompt_classes(request) or [])):
+        names = listed_names(sections(request).get("classes", "")) or cores or prompt_classes(request) or []
+        for key, name in zip(("coreALabel", "coreBLabel"), dict.fromkeys(names)):
             theme[key] = name
         if sinks:
             theme["sinkLabel"] = sinks[0]
@@ -970,6 +975,36 @@ def world_presentation(config, request, previous):
             config[key]["fixtures"] = supplied["fixtures"]
 
 
+def inherit_artwork(config, accepted, *, partial=False):
+    """The campaign shares its art direction. Anchors, routing and trait values can vary."""
+    theme, prior = config["theme"], accepted.get("theme", {})
+    prior = prior if isinstance(prior,dict) else {}
+    for key in ("environment","palette","accent","class0","class1","lowColor","highColor"):
+        if key in prior:
+            theme[key] = merge(theme.get(key), prior[key]) if partial else copy.deepcopy(prior[key])
+        elif not partial:
+            theme.pop(key, None)
+    env = config["environment"]
+    spatial = {"anchors", "fixtures", "layoutStyle"}
+    # Capture normalized per-tier gameplay traits before copying visual slots.
+    entities = env.get("entities")
+    traits = [item.get("features") if isinstance(item, dict) else None for item in entities] if isinstance(entities,list) else []
+    source = accepted.get("environment")
+    if isinstance(source, dict):
+        art = {k:v for k,v in source.items() if k not in spatial}
+        if not partial:
+            for key in env.keys() - art.keys() - spatial:
+                env.pop(key)
+        config["environment"] = env = merge(env, art) if partial else {**env, **copy.deepcopy(art)}
+        if isinstance(env.get("entities"),list):
+            for entity, features in zip(env["entities"], traits):
+                if isinstance(entity,dict) and features is not None:
+                    entity["features"] = features
+    if isinstance(accepted.get("titleScreen"), dict):
+        config["titleScreen"] = (merge(config.get("titleScreen"), accepted["titleScreen"]) if partial
+                                 else copy.deepcopy(accepted["titleScreen"]))
+
+
 def environment_name(name):
     # Older tier fallbacks appended procedural layout slugs to custom settings.
     return re.sub(r"(?:\s*[·,–—:]\s*|\s+-\s+)(?:space[- ]station|reactor[- ]core)"
@@ -977,28 +1012,13 @@ def environment_name(name):
                   "", name, flags=re.I)
 
 
-def tier_base(source, level, previous, used_layouts):
+def tier_base(source, level, previous):
     config = tier_default(source, level)
     if not previous:
         return config
     prior = previous["theme"]
     theme = config["theme"]
-    room = theme["environment"]
-    rooms = [tier_default(source, n)["theme"]["environment"] for n in (1, 2, 3)]
-    room = next(env for env in [room, *rooms] if env["layout"] not in used_layouts)
-    if previous.get("environment", {}).get("sceneType"):
-        room = dict(room, **{k: prior["environment"][k] for k in
-                    ("floor_style", "primary_color", "secondary_color", "accent_color", "props")})
-    origin = prior["environment"]["layout"]
-    for family in (("forest-edge", "misty-hollow", "ancient-ruins"),
-                   ("space-station", "reactor-core", "observation-deck")):
-        if origin in family:
-            layouts = [family[level - 1], *family]
-            room = dict(room, layout=next(layout for layout in layouts if layout not in used_layouts))
-            if origin in ("forest-edge", "misty-hollow", "ancient-ruins"):
-                room["props"] = list(prior["environment"]["props"])
-            break
-    room = dict(room, setting_name=f"{environment_name(prior['environment']['setting_name'])} · Area {level}")
+    room = copy.deepcopy(prior["environment"])
     for key in ("subtitle", "setting", "tutorial", *UI_KEYS, "hint", "axes", "sources", "classLabels", "features",
                 "coreALabel", "coreBLabel", "emitterLabel", "sinkLabel", "lowLabel", "highLabel", "lowColor", "highColor"):
         if key in prior:
@@ -1101,46 +1121,18 @@ def generate(client, archetype, topic, theme, level, *, previous=None, root=ROOT
     provider_errors = []
     sprite_error = None
     prior_tier = int(previous.stem[-1]) if previous and re.search(r"_L[123]$",previous.stem) else 1
-    messages = build_messages(source, archetype, topic, instruction if revision is not None else theme, level,
-                              previous_config, generate_sprites, prior_tier)
-    used_layouts = set()
     label_source = previous_config
-    if previous:
+    if previous and archetype == "Feature-Classifier":
         prefix = previous.stem.rsplit("_L",1)[0]
         for sibling in previous.parent.glob(prefix+"_L[123].json"):
             if sibling.stem.endswith(f"_L{level}"):
                 continue
             accepted = json.loads(sibling.read_text())
-            env = accepted["theme"].get("environment",{})
-            if env.get("layout"):
-                used_layouts.add(env["layout"])
-            if (archetype == "Feature-Classifier" and
-                    len(accepted["mechanics"]["features"]) > len(label_source["mechanics"]["features"])):
+            if len(accepted["mechanics"]["features"]) > len(label_source["mechanics"]["features"]):
                 # Later tiers also name the noise feature, which Level 1 omits.
                 label_source = accepted
-        for aliases in ({"laboratory","clinical"},{"newsroom","archive"}):
-            if used_layouts & aliases:
-                used_layouts.update(aliases)
-        messages.append({"role":"user","content":"Choose a different architectural layout and location from these used layouts: "
-                         + ", ".join(sorted(used_layouts))})
-        if label_source is not previous_config:
-            messages.append({"role": "user", "content": "Keep these accepted feature names, values and display labels: "
-                             + json.dumps({"features": label_source["mechanics"]["features"],
-                                           "featureLabels": label_source["theme"]["featureLabels"]})})
-    if revision is not None:
-        messages.append({"role": "user", "content": json.dumps({
-            "current_config": revision, "requested_change": instruction,
-            "instructions": "Return the complete revised game config directly. Apply the requested setting "
-                            "to every entity label, tutorial, hint and feedback. Preserve unrelated mechanics."
-        })})
-    if bundle is not None and not previous:
-        messages[0]["content"] = "Return one compact JSON level bundle. Apply the requested setting and respect the supplied schema for all overridden fields."
-        messages.append({"role": "user", "content": f"Produce all tiers in ONE JSON object. Write level{level} first, "
-                         'then the other level keys (level1, level2, level3). Each value may patch theme, world_physics and tilemap. When visual_keys are supplied, include environment and titleScreen patches. For physical edits return only world_physics patches. '
-                         'Include only changed fields. Tier-specific mechanics and missing theme fields '
-                         'come from validated templates. L1 teaches the baseline, L2 combines cues with spaced obstacles at dusk, L3 changes the decision rule or distribution under night lighting. Stay under 1400 tokens.'})
     request = instruction or (theme + "\n" + topic).strip()
-    template = copy.deepcopy(revision) if revision else tier_base(source, level, previous_config, used_layouts)
+    template = copy.deepcopy(revision) if revision else tier_base(source, level, previous_config)
     if not previous_config and not revision:
         apply_local_prompt(template, request, None, theme, level)
         template["theme"]["subtitle"] = topic.strip()
@@ -1160,14 +1152,15 @@ def generate(client, archetype, topic, theme, level, *, previous=None, root=ROOT
     output = None
     recoverable = False
     fallback_for_schema = False
+    repair = None
     for attempt in range(1, 5):
         local = fallback_for_schema or attempt == 4
         if local and not (recoverable or fallback_for_schema):
             break
-        if progress and not local:
-            progress(f"Level {level} · generating config · attempt {attempt}/3")
-        if not local:
-            print(f"Level {level}, attempt {attempt}/3: waiting for {client.model}", flush=True)
+        if not local and (bundle is None or not previous):
+            if progress:
+                progress("Generating campaign" if bundle is not None else f"Level {level} · generating config · attempt {attempt}/3")
+            print(f"Level {level}: waiting for {client.model}", flush=True)
         recoverable = False
         entry = None
         try:
@@ -1176,8 +1169,8 @@ def generate(client, archetype, topic, theme, level, *, previous=None, root=ROOT
                 if progress:
                     progress(f"Level {level} · building local fallback")
                 fallback_reason = (f"Level {level} response failed validation. Using the local tier template."
-                                   if fallback_for_schema else
-                                   "No usable gateway completion after three attempts. Using the local tier template.")
+                                   if fallback_for_schema and not api_errors and "json_parse_error" not in failures else
+                                   "No usable gateway completion. Using the local tier template.")
                 original = (revision_levels or {}).get(level) if (bundle or {}).get("_physics_revision") else None
                 config = copy.deepcopy(original or template)
                 if fallback_for_schema and bundle is not None and not previous:
@@ -1193,26 +1186,23 @@ def generate(client, archetype, topic, theme, level, *, previous=None, root=ROOT
                         bundle["_derived_task"] = request
                 if bundle is not None and instruction:
                     bundle["_cue_request"] = instruction
-            elif bundle is None:
-                response = client.complete(messages)
+            elif bundle is None or not previous:
+                messages = build_messages(source, archetype, topic, instruction or theme, level,
+                                          revision or label_source, generate_sprites, prior_tier,
+                                          bundle=bundle is not None, revision=revision is not None, repair=repair)
+                response = client.complete(messages, single_request=True) if bundle is not None else client.complete(messages)
+                if bundle is not None:
+                    levels = unpack_levels(response, level, schema)
+                    key = f"level{level}"
+                    bundle.update(levels if key in levels else {key:levels})
+            if not local and bundle is None:
                 config = unpack_levels(response, level, schema)
-                messages.append({"role": "assistant", "content": response})
                 if f"level{level}" in config:
                     envelope = config
                     config = envelope[f"level{level}"]
                     lift_ui(config, ui_fields(envelope))
-            else:
+            elif not local:
                 key = f"level{level}"
-                if not previous:
-                    try:
-                        response = client.complete(messages)
-                        levels = unpack_levels(response, level, schema)
-                        messages.append({"role":"assistant", "content":response})
-                        bundle.clear()
-                        bundle.update(levels if key in levels else {key:levels})
-                    except GatewayTimeout as exc:
-                        fallback_reason = f"Gateway timeout. Using the local starting configuration. {exc}"
-                        bundle[key] = {"theme": {}}
                 entry = bundle.get(key)
                 shared_ui = ui_fields(bundle)
                 lift_ui(entry, shared_ui)
@@ -1233,10 +1223,7 @@ def generate(client, archetype, topic, theme, level, *, previous=None, root=ROOT
                 if previous and bundle.get("_physics_revision"):
                     original = (revision_levels or {}).get(level)
                 base = copy.deepcopy(original or template)
-                if fallback_reason and original:
-                    apply_local_prompt(base, request, original, theme)
                 if previous and (not isinstance(entry, dict) or attempt > 1):
-                    fallback_reason = "Derived from the accepted level using the local tier template."
                     config = base
                 elif (isinstance(entry, dict) and entry and set(entry) <= {"theme","world_physics","tilemap","environment","titleScreen"}
                       and isinstance(entry.get("theme", {}), dict)):
@@ -1247,8 +1234,6 @@ def generate(client, archetype, topic, theme, level, *, previous=None, root=ROOT
                     base["tilemap"] = entry.get("tilemap")
                     base.pop("world_physics", None)
                     if not previous and not revision:
-                        if fallback_reason or not entry:
-                            bundle["_derived_task"] = request
                         if entry.get("theme", {}).get("options"):
                             for field in ("class0", "class1"):
                                 base["theme"].pop(field, None)
@@ -1286,6 +1271,12 @@ def generate(client, archetype, topic, theme, level, *, previous=None, root=ROOT
                 baseline.pop("titleScreen", None)
             config = normalize_level(config, baseline, level, schema)
             normalize_required_ui(config, exemplar, archetype)
+            if not previous and not local and level != 1 and isinstance((bundle or {}).get("level1"),dict):
+                # Studio may open a campaign revision at L2 or L3. L1 still owns the supplied art.
+                cover = copy.deepcopy(bundle["level1"])
+                prune_structures(cover, schema)
+                prune_structures(config, schema)
+                inherit_artwork(config, cover, partial=True)
             retained_level = None
             if (bundle or {}).get("_physics_revision"):
                 retained_level = revision or (revision_levels or {}).get(level)
@@ -1342,6 +1333,9 @@ def generate(client, archetype, topic, theme, level, *, previous=None, root=ROOT
                 if archetype == "Feature-Classifier" and isinstance(config.get("theme"), dict):
                     compact_classifier_cues(config["theme"])
                 world_presentation(config, instruction or f"{topic} {theme}", prior_presentation)
+                if previous_config and isinstance(config.get("environment"),dict) and isinstance(config.get("theme"),dict):
+                    prune_structures(config, schema)
+                    inherit_artwork(config, previous_config)
             rows = config.pop("tilemap",None) if isinstance(config,dict) else None
             prune_structures(config, schema)
             error = validate(source, archetype, config, level, normalized=True)
@@ -1355,11 +1349,9 @@ def generate(client, archetype, topic, theme, level, *, previous=None, root=ROOT
                 error = "Supply the complete theme.environment for the requested setting."
             if error is None and "layout" not in config["theme"]["environment"]:
                 error = "Select theme.environment.layout from the architectural layouts in the schema."
-            if error is None and not retained_level and config["theme"]["environment"]["layout"] in used_layouts:
-                error = "Choose a new environment.layout. Already used: " + ", ".join(sorted(used_layouts))
             if error is None:
                 # Siblings can be generated in any order. Each starts with the authored
-                # colors and anchors, before this tier's lighting and layout are applied.
+                # colors and anchors, before this tier's station positions are applied.
                 evolve = not retained_level and not revision
                 base_environment = copy.deepcopy(config["environment"]) if evolve else None
                 finalize_level(config, level, FLOOR_PLANS[config["archetype"]], evolve=evolve)
@@ -1378,7 +1370,7 @@ def generate(client, archetype, topic, theme, level, *, previous=None, root=ROOT
                 if fallback_reason:
                     meta["fallback_reason"] = fallback_reason
                     print(fallback_reason, flush=True)
-                if generate_sprites:
+                if generate_sprites and not previous:
                     if progress:
                         progress(f"Level {level} · generating character sprites")
                     try:
@@ -1389,10 +1381,13 @@ def generate(client, archetype, topic, theme, level, *, previous=None, root=ROOT
                         meta["sprite_error"] = sprite_error
                         print(f"Warning: {sprite_error}", file=sys.stderr)
                 elif revision or previous_config:
-                    retained = (retained_level or revision or previous_config)["theme"]
+                    retained = (previous_config or revision)["theme"]
                     config["theme"].pop("sprites", None)
                     if retained.get("sprites"):
                         config["theme"]["sprites"] = copy.deepcopy(retained["sprites"])
+                    for field in ("backgroundSprite", "backgroundImage"):
+                        if retained.get(field):
+                            config["theme"][field] = retained[field]
                     for i in (0,1):
                         asset = retained.get(f"class{i}Sprite") or retained.get("sprites", {}).get(f"class{i}_asset")
                         if asset:
@@ -1413,14 +1408,17 @@ def generate(client, archetype, topic, theme, level, *, previous=None, root=ROOT
                 break
             print(f"Level {level} validation failed", flush=True)
             category = "schema_validation_error"
-            fallback_for_schema = level in (2, 3)
+            fallback_for_schema = bundle is not None or level in (2, 3)
         failures.append(category)
         print(f"Attempt {attempt}: {category}: {error}", file=sys.stderr)
         if local:
             break
-        if recoverable and attempt < 3:
+        if bundle is not None and recoverable:
+            # One gateway request per campaign, including timeouts and unusable JSON.
+            fallback_for_schema = True
+        if recoverable and bundle is None and attempt < 3:
             sleep(1.5 * attempt)
-        messages.append({"role": "user", "content": f"{category}:\n{error}\nReturn the complete corrected JSON object."})
+        repair = f"{category}: {error}"
     attempt = min(attempt, 3)
     record = dict(common, run_id=run_id, is_regeneration=previous is not None, attempts=attempt,
                   passed=output is not None, first_pass_success=output is not None and attempt == 1,

@@ -2,3 +2,5 @@
 .telemetry progress{width:3em;height:.6em;margin-right:.4em;accent-color:#64d7be}
 .telemetry progress[id^=heat]{accent-color:#ff8877}
 .task canvas{vertical-align:middle;background:#112b31;border-radius:.25em}
+
+#detail{display:flex;flex-wrap:wrap;gap:.4em}#detail span{padding:.16em .55em;border:1px solid #59776c;border-radius:1em;background:#152b25}

@@ -140,3 +140,18 @@ test('checkpoint evaluation sweeps in-place records and reports all four outcome
   for(const status of ['ALERT · HIT','FALSE ALARM','CLEARED','MISSED'])
     assert.ok(calls.some(([op,line])=>op==='text' && line.endsWith(status)));
 });
+
+test('divers and non-orbital personnel use human clothing and scene-specific silhouettes',()=>{
+  const styles=new Set();
+  for(const [sceneType,expected] of [['abyssal_reef','diver'],['noir_street','detective'],['conservatory','naturalist']]){
+    const config={environment:{sceneType},theme:{options:['Field Agent','Field Specimen']}};
+    const spec=sprites.visualFor(config,0);
+    assert.equal(spec.characterStyle,expected);
+    styles.add(paint(sprites.drawHandlerAvatar,config));
+    const person=paint(sprites.drawProceduralEntity,{...spec,silhouette:'biped'});
+    const animal=paint(sprites.drawProceduralEntity,{...spec,silhouette:'legged'});
+    assert.notEqual(person,animal);
+    assert.ok(!person.includes(JSON.stringify(['fillRect','#101c2b',-6,-33,16,5])));
+  }
+  assert.equal(styles.size,3);
+});

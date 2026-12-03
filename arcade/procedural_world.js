@@ -3,8 +3,8 @@ const ProceduralWorld = (() => {
   const themes = {
     alpine_night: [/alpine|mountain|snow|summit|glacier|arctic/i, 'grate', '#101936','#68649a','#575982','#233952','#cdebf2'],
     conservatory: [/conservatory|glasshouse|fern|botanic|orchard|forest|garden/i, 'pavers', '#68a3a3','#fce3a5','#639877','#254f49','#ffe9a5'],
-    noir_street: [/noir|detective|precinct|speakeasy/i, 'cobble', '#201f39','#936b76','#514256','#292c40','#ffcc80'],
-    abyssal_reef: [/abyss|reef|ocean|underwater|marine/i, 'tiles', '#277281','#0a203f','#275666','#153749','#84e7d1'],
+    noir_street: [/noir|detective|precinct|speakeasy|historical|victorian/i, 'cobble', '#201f39','#936b76','#514256','#292c40','#ffcc80'],
+    abyssal_reef: [/abyss|reef|ocean|underwater|marine|aquatic|subsea/i, 'tiles', '#277281','#0a203f','#275666','#153749','#84e7d1'],
     space_observatory: [/space|orbital|airlock|reactor|observat/i, 'grate', '#111733','#40365d','#52476e','#24283e','#9be4e0'],
     industrial_lab: [/./, 'tiles', '#293540','#677e82','#465861','#293941','#b3ecd9']
   };

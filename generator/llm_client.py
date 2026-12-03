@@ -57,7 +57,7 @@ class LLMClient:
         self.model = os.getenv("LLM_MODEL", "auto")
         self.key = os.getenv("LLM_API_KEY")
 
-    def complete(self, messages):
+    def complete(self, messages, *, single_request=False):
         headers = {
             "Content-Type": "application/json",
             "User-Agent": "ur2phd-generator/1.0",
@@ -65,11 +65,14 @@ class LLMClient:
         if self.key:
             headers["Authorization"] = f"Bearer {self.key}"
         payload = {"model": self.model, "messages": messages, "stream": False, "max_tokens": 1400}
-        for attempt in range(2):
+        if single_request:
+            payload["response_format"] = {"type": "json_object"}
+        for attempt in range(1 if single_request else 2):
+            retry = not single_request and attempt == 0
             try:
                 response = requests.post(self.base + "/chat/completions", json=payload,
-                                         headers=headers, timeout=(10.0, 90.0))
-                if response.status_code in (429, 502, 503) and attempt == 0:
+                                         headers=headers, timeout=25)
+                if response.status_code in (429, 502, 503) and retry:
                     sleep(1.5)
                     continue
                 if response.status_code >= 400:
@@ -88,9 +91,9 @@ class LLMClient:
                 except (ValueError, KeyError, IndexError, TypeError):
                     result = None
                     truncated = False
-                if isinstance(result, str) and result.strip() and (not truncated or attempt > 0):
+                if isinstance(result, str) and result.strip() and (not truncated or not retry):
                     return result
-                if attempt == 0:
+                if retry:
                     sleep(1.5)
                     payload = {**payload, "max_tokens": 2000}
                     continue
@@ -98,7 +101,7 @@ class LLMClient:
             except requests.RequestException as exc:
                 # Requests wraps a timeout while reading the response body in ConnectionError.
                 if isinstance(exc, requests.Timeout) or isinstance(exc.args[0] if exc.args else None, ReadTimeoutError):
-                    if attempt == 0:
+                    if retry:
                         sleep(1.5)
                         continue
                     raise GatewayTimeout(str(exc)) from exc

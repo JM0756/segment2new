@@ -191,6 +191,7 @@ const ProceduralSprites = (() => {
     const setting=[config.theme?.title,config.theme?.setting,config.theme?.environment?.setting_name].join(' ');
     if(scene==='noir_street'||art==='noir_brass'||/detective|noir|victorian|speakeasy|1920s|historical/i.test(setting))return 'detective';
     if(scene==='conservatory'||art==='botanical_parchment'||/botanic|garden|orchard|greenhouse/i.test(setting))return 'naturalist';
+    if(scene==='abyssal_reef'||art==='abyssal_neon'||/underwater|aquatic|subsea|ocean|reef/i.test(setting))return 'diver';
     if(/classroom|library|bakery|neighborhood|office|market/i.test(setting))return 'civilian';
     return scene==='space_observatory'?'orbital':'technician';
   }
@@ -208,40 +209,48 @@ const ProceduralSprites = (() => {
       shadow(c,21);c.scale(facing<0?-1:1,1);
       const step=moving?snap(2*Math.sin(now*.011)):0;
       c.translate(0,moving?-Math.abs(step):snap(Math.sin(now*.003)));
-      for(const side of [-1,1]){
-        rect(c,ink,side*4-3,-7+side*step,7,8);rect(c,steel,side*4-2,-6+side*step,4,4);
-        rect(c,edge,side*4-2,-2+side*step,6,2);
-      }
-      if(style!=='orbital'){
-        const period=style==='detective',field=style==='naturalist',cloth=period?'#907255':field?'#79845b':'#4e7380';
-        plate(c,-8,-23,16,17,cloth);plate(c,-6,-34,13,13,'#c39372');
-        rect(c,ink,3,-30,2,2);
-        if(period){
-          facet(c,cloth,[[-8,-20],[6,-20],[12,-4],[-12,-4]]);
-          plate(c,-8,-39,13,8,'#664c3e');rect(c,ink,-13,-33,25,3);
-          rect(c,accent,-2,-19,3,3);plate(c,9,-14,6,9,copper,'#ffd984');
-        }else if(field){
-          plate(c,-7,-38,14,7,'#c6b178');rect(c,dark,-10,-32,24,3);
-          segment(c,-6,-22,7,-9,'#574434',3);plate(c,4,-14,9,9,'#ac8454');
-          rect(c,accent,-6,-17,4,4);
-        }else if(style==='civilian'){
-          rect(c,dark,-6,-34,12,4);rect(c,dark,-6,-31,3,4);
-          rect(c,accent,-6,-22,12,4);rect(c,light,2,-15,4,4);
-        }else{
-          rect(c,ink,-8,-33,15,3);plate(c,-9,-31,4,8,steel);
-          for(const dx of [-3,3])plate(c,dx,-31,5,4,accent);
-          rect(c,light,-5,-17,4,4);rect(c,dark,2,-13,5,4);
-        }
-        return;
-      }
-      plate(c,-10,-22,19,17,steel);rect(c,accent,-7,-18,13,3);
-      for(const dx of [-9,5]){plate(c,dx,-20,5,12,dark,edge);rect(c,light,dx+1,-17,3,2);}
-      plate(c,-8,-10,15,5,dark,copper);rect(c,light,-1,-9,3,2);
-      rect(c,dark,-12,-20,5,11);rect(c,light,-11,-14,4,3);rect(c,amber,3,-12,4,4);
-      plate(c,-10,-34,20,15,steel);
-      rect(c,ink,-5,-30,16,7);rect(c,accent,-4,-29,13,4);rect(c,light,3,-29,4,2);
-      rect(c,edge,-9,-34,18,3);rect(c,ink,6,-31,7,2);
+      character(c,style,accent,step);
     });
+  }
+  function character(c,style,accent,step,coat){
+    for(const side of [-1,1]){
+      rect(c,ink,side*4-3,-7+side*step,7,8);rect(c,steel,side*4-2,-6+side*step,4,4);
+      rect(c,edge,side*4-2,-2+side*step,6,2);
+    }
+    if(style!=='orbital'){
+      const period=style==='detective',field=style==='naturalist',cloth=coat||(period?'#907255':field?'#79845b':'#4e7380');
+      plate(c,-8,-23,16,17,cloth);plate(c,-6,-34,13,13,'#c39372');
+      rect(c,ink,3,-30,2,2);
+      if(period){
+        facet(c,cloth,[[-8,-20],[6,-20],[12,-4],[-12,-4]]);
+        plate(c,-8,-39,13,8,'#664c3e');rect(c,ink,-13,-33,25,3);
+        rect(c,accent,-2,-19,3,3);plate(c,9,-14,6,9,copper,'#ffd984');
+      }else if(field){
+        plate(c,-7,-38,14,7,'#c6b178');rect(c,dark,-10,-32,24,3);
+        segment(c,-6,-22,7,-9,'#574434',3);plate(c,4,-14,9,9,'#ac8454');
+        rect(c,accent,-6,-17,4,4);
+      }else if(style==='diver'){
+        plate(c,-12,-23,6,16,steel);rect(c,accent,-11,-21,3,11);
+        plate(c,-6,-31,14,6,dark,accent);rect(c,light,1,-30,4,2);
+        segment(c,7,-26,9,-20,copper,2);
+        for(const x of [-6,2])facet(c,accent,[[x,-3],[x+4,-3],[x+9,1],[x,1]]);
+      }else if(style==='civilian'){
+        rect(c,dark,-6,-34,12,4);rect(c,dark,-6,-31,3,4);
+        rect(c,accent,-6,-22,12,4);rect(c,light,2,-15,4,4);
+      }else{
+        rect(c,ink,-8,-33,15,3);plate(c,-9,-31,4,8,steel);
+        for(const dx of [-3,3])plate(c,dx,-31,5,4,accent);
+        rect(c,light,-5,-17,4,4);rect(c,dark,2,-13,5,4);
+      }
+      return;
+    }
+    plate(c,-10,-22,19,17,steel);rect(c,accent,-7,-18,13,3);
+    for(const dx of [-9,5]){plate(c,dx,-20,5,12,dark,edge);rect(c,light,dx+1,-17,3,2);}
+    plate(c,-8,-10,15,5,dark,copper);rect(c,light,-1,-9,3,2);
+    rect(c,dark,-12,-20,5,11);rect(c,light,-11,-14,4,3);rect(c,amber,3,-12,4,4);
+    plate(c,-10,-34,20,15,steel);
+    rect(c,ink,-5,-30,16,7);rect(c,accent,-4,-29,13,4);rect(c,light,3,-29,4,2);
+    rect(c,edge,-9,-34,18,3);rect(c,ink,6,-31,7,2);
   }
   function drawBayTally(c,x,y,count,age,accent){
     const box={x:snap(x)-17,y:snap(y)-98,width:34,height:14};
@@ -316,7 +325,7 @@ const ProceduralSprites = (() => {
     const functional={document:['artifact','vessel'],'verdict-tray':['artifact','vessel'],weight:['construct','crystalline'],
       dial:['artifact','domed'],neighbor:['creature','legged']}[role];
     const identity=functional?{category:functional[0],silhouette:functional[1],accessoryType:slot%2?'band':'none'}:{};
-    return {...identity,name,sceneType:env.sceneType,primaryColor:theme.palette?.['team'+slot%2]||(slot%2?'#c89063':'#62a6a0'),
+    return {...identity,name,characterStyle:avatarStyle(config),sceneType:env.sceneType,primaryColor:theme.palette?.['team'+slot%2]||(slot%2?'#c89063':'#62a6a0'),
       secondaryColor:palette.horizonSecondary||'#35475b',accentColor:palette.accentGlow||'#ffe4a4',
       ...env.entities?.[slot],...theme['class'+slot]};
   }
@@ -324,7 +333,7 @@ const ProceduralSprites = (() => {
   function body(c,s,now){
     if(typeof document==='undefined'){paintBody(c,s,now);return;}
     const frame=Math.floor(now/180)%4;
-    const key=JSON.stringify([s.name,s.sceneType,s.category,s.silhouette,s.shape,s.primaryColor,
+    const key=JSON.stringify([s.name,s.sceneType,s.characterStyle,s.category,s.silhouette,s.shape,s.primaryColor,
       s.secondaryColor,s.accentColor,s.accent,s.hasGlow,s.accessoryType,frame]);
     let tile=pixels.get(key);
     if(!tile){
@@ -338,7 +347,7 @@ const ProceduralSprites = (() => {
   }
   function paintBody(c,s,now){
     const category=s.category||inferCategory(s.name||'',s.sceneType);
-    const inferred=/crew|worker|ranger|pilot/i.test(s.name)?'biped':
+    const inferred=/crew|worker|ranger|pilot|officer|suspect|agent|botanist|diver|detective|sailor/i.test(s.name)?'biped':
       /document|report|record|page/i.test(s.name)?'vessel':null;
     const form=s.silhouette||({leaf:'branched',orb:'domed',cube:'legged',page:'vessel',fin:'domed'})[s.shape]||inferred||forms[category];
     const base=s.primaryColor||({organic:'#659968',construct:'#7c9aaa',creature:'#b77798',artifact:'#9d86bb',console:'#808fb3'})[category];
@@ -349,9 +358,18 @@ const ProceduralSprites = (() => {
       facet(c,base,[[x,y],[mid[0]-breadth+2,mid[1]],tip,[mid[0]+breadth-2,mid[1]+2]]);
       facet(c,shine,[[x,y-1],[mid[0]-1,mid[1]-2],tip,[mid[0]+1,mid[1]]]);
     }
+    const style=s.characterStyle||avatarStyle({environment:{sceneType:s.sceneType}});
     if(form==='branched'){
       plate(c,-8,-9,16,12,shade,base);
       for(const [x,y,dx,dy,b] of [[0,-8,-16,-10,4],[1,-9,16,-15,5],[0,-13,-11,-18,5],[1,-14,9,-22,5],[-1,-10,-2,-30,4]])leaf(x,y,dx,dy,b);
+    }else if(form==='biped' && style!=='orbital'){
+      character(c,style,shine,0,base);
+      return;
+    }else if(form==='legged' && ['diver','detective','naturalist'].includes(style)){
+      for(const x of [-12,-5,6,12])facet(c,shade,[[x,-13],[x+3,-13],[x+5,1],[x,1]]);
+      facet(c,base,[[-17,-16],[-12,-24],[5,-24],[12,-18],[10,-8],[-10,-8]]);
+      facet(c,base,[[5,-18],[9,-30],[12,-26],[17,-30],[19,-18],[15,-13],[8,-13]]);
+      rect(c,ink,14,-22,2,2);
     }else if(form==='legged'||form==='biped'){
       for(const side of [-1,1]){
         const hip=side*8,knee=side*(form==='legged'?17:8);

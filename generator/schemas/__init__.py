@@ -69,3 +69,23 @@ def level_schema(source):
         fixtures.clear()
         fixtures.update({key: {"const": plan[key]} for key in ("checkpoint", "choice")})
     return schema
+
+
+@lru_cache(maxsize=None)
+def prompt_schema(source):
+    """A shallow JSON Schema for authored patches. The full schema validates the merge."""
+    fields = level_schema(source)["properties"]
+    def subset(schema, keys):
+        props = schema["properties"]
+        return {"type":"object", "properties":{k:{"type":props[k]["type"]} if "type" in props[k] else {}
+                                               for k in keys if k in props}}
+    env = subset(fields["environment"], ("sceneType","palette","platform","entities","anchors","fixtures"))
+    env["properties"]["sceneType"] = {"enum":fields["environment"]["properties"]["sceneType"]["enum"]}
+    return {"type":"object", "properties":{
+        "mechanics":subset(fields["mechanics"], fields["mechanics"]["properties"]),
+        "theme":subset(fields["theme"], ("title","setting","hint","options","claims","sources","classLabels","axes",
+                                        "coreALabel","coreBLabel","emitterLabel","sinkLabel","lowLabel","highLabel",
+                                        "trueFeature","spuriousFeatures","featureLabels","environment","palette")),
+        "environment":env, "titleScreen":subset(fields["titleScreen"], fields["titleScreen"]["properties"]),
+        "world_physics":subset(fields["world_physics"], ("surface","structures","obstacles")),
+        "tilemap":{"type":"array"}}}

@@ -279,6 +279,7 @@ test('landing cards and creation selector expose only the two featured games',as
   await require('node:vm').runInContext('refresh()',context);
   assert.equal(get('catalog').children.length,2);
   assert.equal(get('game').children.length,2);
+  assert.deepEqual(get('catalog').children.map(card=>card.children[1].children.length),[3,3]);
   assert.deepEqual(get('catalog').children.map(card=>card.children[1].children[1].textContent),['Feature Classifier','Signal Sorter']);
 });
 
