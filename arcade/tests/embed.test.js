@@ -237,6 +237,13 @@ for(const dir of fs.readdirSync(base).filter(name=>fs.existsSync(base+'/'+name+'
         assert.doesNotMatch(read("lines.join(' ')"),/tether|Feature-Classifier|Spurious Reliance/i);
         read("const choices=[];const act=round.act.bind(round);round.act=i=>{choices.push(i);return act(i)}");
         clickLeader(0);clickLeader(1);assert.deepEqual(Array.from(read('choices')),[0,1]);
+        assert.equal(read("'specimen' in pilot"),false);
+        if(dir==='Alert-Dial'){
+          press(' ','Space');tick(45);
+          assert.equal(read('view.calibration.evaluated'),true);
+          assert.equal(read('feedback'),null);
+          assert.equal(read('hits.length'),0);
+        }
         return;
       }
       press('1');press('2');assert.ok(read('pilot.tethered'));

@@ -30,7 +30,7 @@ async function mountStudio(){
   const intervals=new Map();
   function element(){return {
     value:'',dataset:{},classList:{add(){},remove(){},toggle(){}},focus(){},scrollIntoView(){},addEventListener(){},
-    children:[],style:{setProperty(){}},contentWindow:{},
+    children:[],style:{setProperty(){}},contentWindow:{},removeAttribute(key){delete this[key];},
     getContext:()=>({createLinearGradient:()=>({addColorStop(){}}),clip(){},lineTo(){},moveTo(){},drawImage(){},fillRect(){},scale(){},ellipse(){},beginPath(){},fill(){},stroke(){},save(){},restore(){},translate(){}}),toDataURL:()=>'',matches:()=>false,setAttribute(){},
     append(...nodes){this.children.push(...nodes);},replaceChildren(...nodes){this.children=nodes;}
   };}
@@ -91,6 +91,53 @@ test('plain Enter sends and modified or composing Enter leaves the text alone',a
     get('theme').onkeydown({key:'Enter',preventDefault:()=>prevented++,...flags});
   }
   assert.deepEqual([sent,prevented],[1,1]);
+});
+
+test('fresh prompts create procedural games until the user explicitly chooses revision or raster art',async()=>{
+  const {get,context,item,game,levels}=await mountStudio();
+  const html=require('node:fs').readFileSync(require('node:path').join(__dirname,'index.html'),'utf8');
+  assert.doesNotMatch(html.match(/<input id="sprites"[^>]*>/)[0],/\bchecked\b/);
+  assert.equal(get('reviseGame').disabled,true);
+  assert.equal(get('theme').placeholder,'Describe a new game to generate...');
+  assert.equal(get('sprites').checked,false);
+
+  item.thumbnail='assets/class0.png';
+  get('catalog').children[0].onclick();
+  assert.equal(get('reviseGame').disabled,false);
+  assert.equal(get('game').disabled,false);
+  const posts=[];
+  context.fetch=async (url,options)=>{
+    if(options?.method==='POST'){
+      posts.push([url,JSON.parse(options.body)]);
+      return {ok:true,json:async()=>({ok:true,config_path:levels[1],levels,config:{theme:{title:'Result'}}})};
+    }
+    return {ok:true,json:async()=>({items:[item],health:{model:'auto'}})};
+  };
+  async function submit(text){
+    get('theme').value=text;
+    await get('composer').onsubmit({preventDefault(){}});
+    return posts.at(-1);
+  }
+  get('game').value='Alert-Dial';
+  let [url,body]=await submit('Make a tide game');
+  assert.equal(url,'/api/generate');
+  assert.equal(body.game,'Alert-Dial');assert.equal(body.sprites,false);assert.equal(body.path,undefined);
+
+  get('reviseGame').onclick();assert.equal(get('game').disabled,true);
+  get('sprites').checked=true;
+  [url,body]=await submit('Change the colors');
+  assert.equal(url,'/api/chat-refine');assert.equal(body.path,levels[1]);assert.equal(body.sprites,true);
+  assert.equal(get('sprites').checked,false);
+  assert.equal((await submit('Build something new'))[0],'/api/generate');
+
+  get('reviseGame').onclick();get('newGame').onclick();
+  assert.equal(get('game').disabled,false);
+  get('remixText').value='Edit from the arena';
+  await get('stageChat').onsubmit({preventDefault(){}});
+  assert.equal(posts.at(-1)[0],'/api/chat-refine');
+  get('back').onclick();
+  assert.equal(get('reviseGame').disabled,true);assert.equal(get('sprites').checked,false);
+  assert.equal(get('theme').placeholder,'Describe a new game to generate...');
 });
 
 test('submitting immediately replaces the hub with a user turn and cycling assistant status',async()=>{

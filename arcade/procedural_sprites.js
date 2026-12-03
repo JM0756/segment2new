@@ -209,7 +209,23 @@ const ProceduralSprites = (() => {
     if(/barrier|bulkhead|barricade/i.test(name))return 'barrier';
     return {conservatory:'planter',abyssal_reef:'coral',noir_street:'barrel',industrial_lab:'barrier'}[scene]||'relay';
   }
-  function drawHandlerAvatar(c,x,y,{accent=teal,now=0,facing=1,moving=false,style='technician'}={}){
+  function avatarStyle(config={}){
+    const scene=config.environment?.sceneType,art=config.titleScreen?.artStyle;
+    const setting=[config.theme?.title,config.theme?.setting,config.theme?.environment?.setting_name].join(' ');
+    if(scene==='noir_street'||art==='noir_brass'||/detective|noir|victorian|speakeasy|1920s|historical/i.test(setting))return 'detective';
+    if(scene==='conservatory'||art==='botanical_parchment')return 'naturalist';
+    return scene==='space_observatory'?'orbital':'technician';
+  }
+  function drawTether(c,x,y,u,v,style,accent){
+    const rope=style==='detective'||style==='naturalist';
+    c.save();c.strokeStyle=rope?'#d5b27d':accent;c.globalAlpha=rope ? .8 : .65;c.lineWidth=2;
+    c.beginPath();c.moveTo(x,y);
+    if(rope)c.lineTo((x+u)/2,(y+v)/2+4);
+    c.lineTo(u,v);c.stroke();c.restore();
+  }
+  function drawHandlerAvatar(c,x,y,options={}){
+    const {accent=options.environment?.palette?.accentGlow||options.theme?.palette?.team0||teal,
+      now=0,facing=1,moving=false,style=avatarStyle(options)}=options;
     sprite(c,x,y,()=>{
       shadow(c,21);c.scale(facing<0?-1:1,1);
       const step=moving?snap(2*Math.sin(now*.011)):0;
@@ -218,14 +234,69 @@ const ProceduralSprites = (() => {
         rect(c,ink,side*4-3,-7+side*step,7,8);rect(c,steel,side*4-2,-6+side*step,4,4);
         rect(c,edge,side*4-2,-2+side*step,6,2);
       }
+      if(style!=='orbital'){
+        const period=style==='detective',field=style==='naturalist',cloth=period?'#907255':field?'#79845b':'#4e7380';
+        plate(c,-8,-23,16,17,cloth);plate(c,-6,-34,13,13,'#c39372');
+        rect(c,ink,3,-30,2,2);
+        if(period){
+          facet(c,cloth,[[-8,-20],[6,-20],[12,-4],[-12,-4]]);
+          plate(c,-8,-39,13,8,'#664c3e');rect(c,ink,-13,-33,25,3);
+          rect(c,accent,-2,-19,3,3);plate(c,9,-14,6,9,copper,'#ffd984');
+        }else if(field){
+          plate(c,-7,-38,14,7,'#c6b178');rect(c,dark,-10,-32,24,3);
+          segment(c,-6,-22,7,-9,'#574434',3);plate(c,4,-14,9,9,'#ac8454');
+          rect(c,accent,-6,-17,4,4);
+        }else{
+          rect(c,ink,-8,-33,15,3);plate(c,-9,-31,4,8,steel);
+          for(const dx of [-3,3])plate(c,dx,-31,5,4,accent);
+          rect(c,light,-5,-17,4,4);rect(c,dark,2,-13,5,4);
+        }
+        return;
+      }
       plate(c,-10,-22,19,17,steel);rect(c,accent,-7,-18,13,3);
       for(const dx of [-9,5]){plate(c,dx,-20,5,12,dark,edge);rect(c,light,dx+1,-17,3,2);}
       plate(c,-8,-10,15,5,dark,copper);rect(c,light,-1,-9,3,2);
       rect(c,dark,-12,-20,5,11);rect(c,light,-11,-14,4,3);rect(c,amber,3,-12,4,4);
-      plate(c,-10,-34,20,15,style==='detective'?'#957457':steel);
+      plate(c,-10,-34,20,15,steel);
       rect(c,ink,-5,-30,16,7);rect(c,accent,-4,-29,13,4);rect(c,light,3,-29,4,2);
-      rect(c,style==='ranger'?'#b99b58':edge,-9,-34,18,3);rect(c,ink,6,-31,7,2);
+      rect(c,edge,-9,-34,18,3);rect(c,ink,6,-31,7,2);
     });
+  }
+  function drawBayTally(c,x,y,count,age,accent){
+    const box={x:snap(x)-17,y:snap(y)-98,width:34,height:14};
+    c.save();rect(c,ink,box.x,box.y,34,14);rect(c,accent,box.x+2,box.y+2,3,10);
+    c.fillStyle=light;c.textAlign='center';c.font='bold 11px monospace';c.fillText(String(count),x+2,box.y+11);
+    if(age>=0 && age<420){
+      const radius=16*(1-age/420)+2;
+      c.strokeStyle=accent;c.lineWidth=2;c.beginPath();c.arc(x,y-18,radius,0,2*Math.PI);c.stroke();
+    }
+    c.restore();return box;
+  }
+  function calibrationFraction(state,progress){
+    const target=(state.cutoff-state.min)/(state.max-state.min||1);
+    const start=target<.5?1:0;
+    return state.evaluated?start+(target-start)*progress:target;
+  }
+  function drawCalibration(c,w,h,state,progress,now,accent,occupied,bounds){
+    const span=state.max-state.min||1;
+    const position=value=>w*(.08+.84*(value-state.min)/span);
+    c.save();
+    if(state.evaluated){
+      const x=w*(.08+.84*calibrationFraction(state,progress));
+      segment(c,x,h*.06,x,h*.93,accent,2);
+    }
+    const colors={'ALERT · HIT':'#62df9d','FALSE ALARM':'#edb456',CLEARED:'#92cbd5',MISSED:'#f2637b'};
+    state.candidates.forEach(({score,status},i)=>{
+      const x=position(score),y=h*(.25+.49*(i%4)/3);
+      const result=state.evaluated&&progress>=1;
+      const color=result?colors[status]:accent;
+      plate(c,x-7,y-6,14,12,dark,color);
+      if(result){
+        c.strokeStyle=color;c.lineWidth=2;c.beginPath();c.arc(x,y,10+(status==='MISSED'?2*Math.sin(now*.009):0),0,Math.PI*2);c.stroke();
+      }
+      drawWorldLabel(c,x,y+10,result?score+' · '+status:String(score),bounds,occupied);
+    });
+    c.restore();
   }
   function drawSignalPulse(c,x,y,{dx=1,dy=0,band=0,dirty=false,accent=teal,now=0}={}){
     sprite(c,x,y,()=>{
@@ -458,7 +529,7 @@ const ProceduralSprites = (() => {
     lines.forEach((line,i)=>c.fillText(line,snap(box.x+width/2),box.y+2+font/2+i*lineHeight,width-10));
     occupied.push(box);c.restore();return box;
   }
-  return {drawChoice,drawTerminalConsole,drawEmitterTower,drawScannerPad,drawControlStation,drawSwitchPad,drawFilterNode,drawGroundSink,
+  return {calibrationFraction,drawBayTally,drawCalibration,avatarStyle,drawTether,drawChoice,drawTerminalConsole,drawEmitterTower,drawScannerPad,drawControlStation,drawSwitchPad,drawFilterNode,drawGroundSink,
     artScale,footprint,visualFor,drawVentGrate,drawProceduralProp,drawPropObstacle:drawProceduralProp,drawHandlerAvatar,drawSignalPulse,drawProceduralEntity,drawSpecimenFallback:drawProceduralEntity,drawWorldLabel,drawConduit};
 })();
 if(typeof module!=='undefined')module.exports=ProceduralSprites;

@@ -137,9 +137,7 @@ const WorldEngine = (() => {
     }
     return true;
   }
-  function controller(world,point=world.structures.entry){
-    let x=inside(point).x*width,y=inside(point).y*height,vx=0,vy=0,waypoints=[],pending='',facing=1;
-    const pos=()=>({x:x/width,y:y/height});
+  function specimenEscort(world,pos){
     let tethered=false,traced=false,item={...world.structures.checkpoint};
     // Follow the handler's traversed path around corners. Retain only the short
     // length of trail between the specimen and its handler, measured in tiles.
@@ -165,9 +163,15 @@ const WorldEngine = (() => {
       tethered=false;traced=false;item={...world.structures.checkpoint};
       trail.length=0;trailLength=0;
     }
-    return {pos, specimen:()=>({...item}),get tethered(){return tethered;},get traced(){return traced;},
+    return {follow, specimen:()=>({...item}),get tethered(){return tethered;},get traced(){return traced;},
       inspect(){if(tethered)traced=true;else tethered=true;},
-      release,
+      release};
+  }
+  function controller(world,point=world.structures.entry,archetype){
+    let x=inside(point).x*width,y=inside(point).y*height,vx=0,vy=0,waypoints=[],pending='',facing=1;
+    const pos=()=>({x:x/width,y:y/height});
+    const escort=archetype==='classifier'?specimenEscort(world,pos):null;
+    return Object.assign(escort||{},{pos,
       walkTo(point,interaction=''){waypoints=path(world.grid,pos(),inside(point)).slice(1);pending=interaction;vx=vy=0;},
       step(dx,dy,seconds){
         let contact='',moving=false;
@@ -193,13 +197,13 @@ const WorldEngine = (() => {
           const stepX=vx*tick,stepY=vy*tick;
           if(fits(world.grid,x+stepX,y))x+=stepX;else vx=0;
           if(fits(world.grid,x,y+stepY))y+=stepY;else vy=0;
-          if(tethered)follow();
+          if(escort?.tethered)escort.follow();
           if(Math.abs(vx)>.05)facing=Math.sign(vx);
           moving ||= Math.hypot(vx,vy)>.08;
         }
         return {...pos(),vx,vy,contact,moving,facing};
       }
-    };
+    });
   }
   function nearby(point, landmarks){
     let nearest=null,best=1.25;

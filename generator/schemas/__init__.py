@@ -28,12 +28,25 @@ def inline_schema(path):
     return expand(_document(path), path)
 
 
+@lru_cache(maxsize=None)
 def level_schema(source):
     """Expose only fixture roles that have an interaction in this game."""
     schema = inline_schema(source / "config_schema.json")
     properties = schema["properties"]
     plan = _document(source.parents[1] / "floor_plans.json")[properties["archetype"]["const"]]
     visuals = properties["environment"]["properties"]["entities"]["items"]["properties"]
+    # Cue IDs and their values are authored data. Only these maps are open-ended.
+    feature_map = {"type": "object", "additionalProperties": True}
+    properties["theme"]["properties"]["features"] = feature_map
+    visuals["features"] = feature_map
+    if "features" in properties["mechanics"]["properties"]:
+        for key in ("features", "curveballs"):
+            properties["mechanics"]["properties"][key]["items"]["properties"]["features"] = feature_map
+        theme = properties["theme"]["properties"]
+        for trait in (theme["trueFeature"], theme["spuriousFeatures"]["items"]):
+            for variant in trait["oneOf"]:
+                if variant["type"] == "object":
+                    variant["properties"]["features"] = feature_map
     def extend_descriptors(node):
         if isinstance(node, list):
             for child in node:

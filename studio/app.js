@@ -21,6 +21,20 @@ const tile=document.createElement('canvas');tile.width=96;tile.height=80;glyph(t
 document.body.style.setProperty('--matrix','url('+tile.toDataURL()+')');
 function saved(item){return Object.values(item.levels)[0].startsWith('/generated/');}
 let currentCard=null, targetPath=null, session=0, pendingTimer;
+let revising=false;
+function setComposerMode(edit){
+  revising=Boolean(edit && active && targetPath);
+  $('newGame').setAttribute('aria-pressed',String(!revising));
+  $('reviseGame').setAttribute('aria-pressed',String(revising));
+  $('reviseGame').disabled=!active||!targetPath;
+  $('game').disabled=revising;
+  if(revising)$('game').value=active.game;
+  $('theme').placeholder=revising?'Describe a change to the active game...':'Describe a new game to generate...';
+}
+function resetComposer(){
+  setComposerMode(false);
+  $('sprites').checked=false;
+}
 const words=['Thinking…','Designing world…','Shaping rules…','Balancing difficulty…','Crafting cosmetics…','Polishing sprites…','Checking mechanics…','Almost ready…'];
 const modes=['dark','light','invert'];
 const reduced=()=>window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -37,8 +51,7 @@ function home(){
   closeChat();$('main').append($('play'));$('play').hidden=true;$('stage').removeAttribute('src');
   $('thread').replaceChildren();$('thread').hidden=true;$('back').hidden=true;$('home').hidden=false;
   $('main').classList.remove('conversation');$('status').textContent='';$('send').disabled=false;
-  $('theme').value='';$('theme').placeholder='Describe the setting or game you want to build…';
-  $('game').disabled=false;resizeInput();$('theme').focus();
+  $('theme').value='';resetComposer();resizeInput();$('theme').focus();
 }
 function turn(kind){
   const node=document.createElement('article');node.className='turn '+kind;
@@ -93,9 +106,8 @@ function resultCard(item,file,where,summary){
   card.append(renderCardBanner(item,file,true),body);where.append(card);
   function mount(){
     if(currentCard)currentCard.hidden=false;currentCard=open;open.hidden=true;
-    card.append($('play'));targetPath=file;$('game').value=item.game;$('game').disabled=true;
-    $('sprites').checked=Boolean(item.thumbnail);$('theme').placeholder='Describe a change to this game…';
-    play(item,file);$('status').textContent='';
+    card.append($('play'));targetPath=file;$('game').value=item.game;
+    play(item,file);resetComposer();$('status').textContent='';
     if(!summary||document.activeElement===open)card.focus();
   }
   mount();
@@ -235,11 +247,11 @@ async function refresh(){
   $('game').replaceChildren(...[...new Set(items.map(i=>i.game))].map(g=>new Option(concepts[g]?.[1]||g,g)));
   if(selected)$('game').value=selected;
 }
-async function send(e){
+async function send(e,revise=revising){
   e.preventDefault();
-  const prompt=$('theme').value.trim();if(busy||!prompt)return;
-  const id=session,chat=Boolean(active),game=chat?active.game:$('game').value;
-  const data=chat?{game,path:targetPath,message:prompt,sprites:$('sprites').checked}:
+  const prompt=$('theme').value.trim();if(busy||!prompt||revise&&(!active||!targetPath))return;
+  const id=session,game=revise?active.game:$('game').value;
+  const data=revise?{game,path:targetPath,message:prompt,sprites:$('sprites').checked}:
     {game,topic:concepts[game]?.[0]||game,theme:prompt,sprites:$('sprites').checked,pair:true};
   busy=true;$('send').disabled=true;enterThread();$('status').textContent='';
   turn('user').textContent=prompt;
@@ -249,7 +261,7 @@ async function send(e){
   if(!reduced())pendingTimer=setInterval(()=>{thinking.textContent=words[++step%words.length];},1600);
   $('theme').value='';resizeInput();$('theme').focus();reply.scrollIntoView({block:'nearest'});
   try{
-    const response=await fetch('/api/'+(chat?'chat-refine':'generate'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+    const response=await fetch('/api/'+(revise?'chat-refine':'generate'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
     const result=await response.json();
     if(id!==session)return;
     if(!response.ok||!result.ok)throw Error(result.error||'Generation failed (HTTP '+response.status+').');
@@ -268,12 +280,15 @@ async function send(e){
   }catch(error){
     if(id!==session)return;
     reply.textContent=error.message;
-    reply.append(button('Edit and retry',()=>{$('theme').value=prompt;resizeInput();$('theme').focus();}));
+    reply.append(button('Edit and retry',()=>{setComposerMode(revise && targetPath===data.path);$('theme').value=prompt;resizeInput();$('theme').focus();}));
   }finally{
     if(id===session){clearInterval(pendingTimer);busy=false;$('send').disabled=false;}
   }
 }
 $('composer').onsubmit=send;
+$('newGame').onclick=resetComposer;
+$('reviseGame').onclick=()=>setComposerMode(true);
+resetComposer();
 $('theme').oninput=resizeInput;
 $('theme').onkeydown=e=>{
   if(e.key==='Enter'&&!e.shiftKey&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!e.isComposing&&e.keyCode!==229){
@@ -291,7 +306,7 @@ $('stageChat').onsubmit=async e=>{
   if(!prompt||busy)return;
   $('theme').value=prompt;$('remixText').value='';closeChat();
   if(document.fullscreenElement)await document.exitFullscreen();
-  await send(e);
+  await send(e,true);
 };
 $('fullscreen').onclick=async()=>{
   try{if(document.fullscreenElement)await document.exitFullscreen();else await $('play').requestFullscreen();}

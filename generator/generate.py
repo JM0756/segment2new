@@ -16,7 +16,8 @@ from uuid import uuid4
 
 if __package__:
     from .labels import clean_label, listed_names, sections
-    from .validator import finalize_level, normalize_level, strip_metadata
+    from .schemas import level_schema
+    from .validator import finalize_level, normalize_aliases, normalize_level, prune_structures, strip_metadata
     from .tilemap import clear_walking_lanes, curated_tilemap, valid_tilemap
     from .world_physics import default_world, edits_since, geometry_error, merge, patch_world
     from .settings import load_env
@@ -25,7 +26,8 @@ if __package__:
     from .prompts import UI_KEYS, KNOBS, CLASSIFIER, PROMPT_VERSION, SPRITE_STYLE, build_messages
 else:
     from labels import clean_label, listed_names, sections
-    from validator import finalize_level, normalize_level, strip_metadata
+    from schemas import level_schema
+    from validator import finalize_level, normalize_aliases, normalize_level, prune_structures, strip_metadata
     from tilemap import clear_walking_lanes, curated_tilemap, valid_tilemap
     from world_physics import default_world, edits_since, geometry_error, merge, patch_world
     from settings import load_env
@@ -41,11 +43,13 @@ FLOOR_PLANS = json.loads((GAMES / "floor_plans.json").read_text())
 
 
 def validate(source, archetype, config, level, *, normalized=False):
+    schema = level_schema(source)
     if not normalized:
         exemplar = tier_default(source, level)
         normalize_required_ui(config, exemplar, archetype)
-        config = normalize_level(config, exemplar, level)
+        config = normalize_level(config, exemplar, level, schema)
         world_presentation(config, "", None)
+        prune_structures(config, schema)
     with TemporaryDirectory() as folder:
         candidate = Path(folder) / "candidate.json"
         candidate.write_text(json.dumps(config))
@@ -440,10 +444,15 @@ def apply_classifier_identity(config, template, previous, request=""):
     keys = ("class0", "class1", "trueFeature", "spuriousFeatures")
     if previous:
         for key in keys:
+            current = theme.get(key)
+            cues = current.get("features") if key in keys[:2] and isinstance(current, dict) else None
             if key in previous["theme"]:
                 theme[key] = copy.deepcopy(previous["theme"][key])
             elif key in ("class0", "class1"):
                 theme.pop(key, None)
+            if isinstance(cues, dict):
+                descriptor = theme.setdefault(key, {"name": previous["theme"]["options"][int(key[-1])]})
+                descriptor["features"] = {**descriptor.get("features", {}), **cues}
     names = theme["options"]
     for index, key in enumerate(keys[:2]):
         if key in theme:
@@ -989,7 +998,7 @@ def tier_base(source, level, previous, used_layouts):
                 room["props"] = list(prior["environment"]["props"])
             break
     room = dict(room, setting_name=f"{environment_name(prior['environment']['setting_name'])} · Area {level}")
-    for key in ("subtitle", "setting", "tutorial", *UI_KEYS, "hint", "axes", "sources", "classLabels",
+    for key in ("subtitle", "setting", "tutorial", *UI_KEYS, "hint", "axes", "sources", "classLabels", "features",
                 "coreALabel", "coreBLabel", "emitterLabel", "sinkLabel", "lowLabel", "highLabel", "lowColor", "highColor"):
         if key in prior:
             theme[key] = copy.deepcopy(prior[key])
@@ -1006,7 +1015,7 @@ def tier_base(source, level, previous, used_layouts):
     return config
 
 
-def unpack_levels(response, level):
+def unpack_levels(response, level, schema=None):
     try:
         data = strip_metadata(parse_config(response))
     except ValueError:
@@ -1052,11 +1061,16 @@ def unpack_levels(response, level):
                 data.setdefault(key, entry)
     if any(f"level{n}" in data for n in (1, 2, 3)):
         data.setdefault(f"level{level}", {})
-    for key in ("theme", "mechanics", "environment", "titleScreen"):
-        if isinstance(data.get(key), dict):
-            for number in (1, 2, 3):
-                entry = data.get(f"level{number}")
-                if isinstance(entry, dict):
+        if schema is not None:
+            normalize_aliases(data, schema)
+        for number in (1, 2, 3):
+            entry = data.get(f"level{number}")
+            if not isinstance(entry, dict):
+                continue
+            if schema is not None:
+                normalize_aliases(entry, schema)
+            for key in ("theme", "mechanics", "environment", "titleScreen"):
+                if isinstance(data.get(key), dict):
                     entry[key] = merge(data[key], entry[key]) if isinstance(entry.get(key), dict) else copy.deepcopy(data[key])
     return data
 
@@ -1067,6 +1081,7 @@ def generate(client, archetype, topic, theme, level, *, previous=None, root=ROOT
     started = monotonic()
     source = GAMES / archetype / "source"
     exemplar = tier_default(source, level)
+    schema = level_schema(source)
     run_id = uuid4().hex
     timestamp = datetime.now(timezone.utc).isoformat()
     common = dict(archetype=archetype, topic=topic, theme=theme, level=level, model=client.model,
@@ -1143,9 +1158,10 @@ def generate(client, archetype, topic, theme, level, *, previous=None, root=ROOT
     api_errors = []
     output = None
     recoverable = False
+    fallback_for_schema = False
     for attempt in range(1, 5):
-        local = attempt == 4
-        if local and not recoverable:
+        local = fallback_for_schema or attempt == 4
+        if local and not (recoverable or fallback_for_schema):
             break
         if progress and not local:
             progress(f"Level {level} · generating config · attempt {attempt}/3")
@@ -1158,10 +1174,17 @@ def generate(client, archetype, topic, theme, level, *, previous=None, root=ROOT
             if local:
                 if progress:
                     progress(f"Level {level} · building local fallback")
-                fallback_reason = "No usable gateway completion after three attempts. Using the local tier template."
-                config = copy.deepcopy(template)
+                fallback_reason = (f"Level {level} response failed validation. Using the local tier template."
+                                   if fallback_for_schema else
+                                   "No usable gateway completion after three attempts. Using the local tier template.")
+                original = (revision_levels or {}).get(level) if (bundle or {}).get("_physics_revision") else None
+                config = copy.deepcopy(original or template)
+                if fallback_for_schema and bundle is not None and not previous:
+                    bundle.pop("_shared_physics", None)
+                if fallback_for_schema and previous and bundle is None and not revision:
+                    derive_task(config, request, level)
                 if revision:
-                    apply_local_prompt(config, request, revision, theme)
+                    apply_local_prompt(config, request, revision, theme, level)
                 if not previous_config and not revision:
                     config.pop("world_physics", None)
                     config.pop("tilemap", None)
@@ -1171,7 +1194,7 @@ def generate(client, archetype, topic, theme, level, *, previous=None, root=ROOT
                     bundle["_cue_request"] = instruction
             elif bundle is None:
                 response = client.complete(messages)
-                config = unpack_levels(response, level)
+                config = unpack_levels(response, level, schema)
                 messages.append({"role": "assistant", "content": response})
                 if f"level{level}" in config:
                     envelope = config
@@ -1182,7 +1205,7 @@ def generate(client, archetype, topic, theme, level, *, previous=None, root=ROOT
                 if not previous:
                     try:
                         response = client.complete(messages)
-                        levels = unpack_levels(response, level)
+                        levels = unpack_levels(response, level, schema)
                         messages.append({"role":"assistant", "content":response})
                         bundle.clear()
                         bundle.update(levels if key in levels else {key:levels})
@@ -1192,6 +1215,10 @@ def generate(client, archetype, topic, theme, level, *, previous=None, root=ROOT
                 entry = bundle.get(key)
                 shared_ui = ui_fields(bundle)
                 lift_ui(entry, shared_ui)
+                normalize_aliases(entry, schema)
+                if isinstance(entry, dict):
+                    for key in entry.keys() - schema["properties"].keys():
+                        del entry[key]
                 if (isinstance(entry, dict) and entry.get("archetype") in (archetype, exemplar["archetype"])
                         and set(entry) <= {"archetype", "theme", "world_physics", "tilemap","environment","titleScreen"}):
                     entry.pop("archetype")
@@ -1256,14 +1283,14 @@ def generate(client, archetype, topic, theme, level, *, previous=None, root=ROOT
             if isinstance(authored_theme, dict) and authored_theme.get("title"):
                 baseline.pop("environment", None)
                 baseline.pop("titleScreen", None)
-            config = normalize_level(config, baseline, level)
+            config = normalize_level(config, baseline, level, schema)
             normalize_required_ui(config, exemplar, archetype)
             retained_level = None
             if (bundle or {}).get("_physics_revision"):
                 retained_level = revision or (revision_levels or {}).get(level)
             if isinstance(config, dict) and isinstance(config.get("theme"),dict) and isinstance(config.get("archetype"),str):
                 defaults = default_world(config, level, instruction or theme)
-                shared = (bundle or {}).get("_shared_physics", {})
+                shared = {} if fallback_for_schema else (bundle or {}).get("_shared_physics", {})
                 if revision:
                     defaults = merge(defaults,revision.get("world_physics", {}))
                 elif previous_config and (bundle or {}).get("_physics_revision") and level in (revision_levels or {}):
@@ -1311,6 +1338,7 @@ def generate(client, archetype, topic, theme, level, *, previous=None, root=ROOT
                     compact_classifier_cues(config["theme"])
                 world_presentation(config, instruction or f"{topic} {theme}", prior_presentation)
             rows = config.pop("tilemap",None) if isinstance(config,dict) else None
+            prune_structures(config, schema)
             error = validate(source, archetype, config, level, normalized=True)
             if error is None:
                 if not valid_tilemap(rows, level):
@@ -1380,8 +1408,11 @@ def generate(client, archetype, topic, theme, level, *, previous=None, root=ROOT
                 break
             print(f"Level {level} validation failed", flush=True)
             category = "schema_validation_error"
+            fallback_for_schema = level in (2, 3)
         failures.append(category)
         print(f"Attempt {attempt}: {category}: {error}", file=sys.stderr)
+        if local:
+            break
         if recoverable and attempt < 3:
             sleep(1.5 * attempt)
         messages.append({"role": "user", "content": f"{category}:\n{error}\nReturn the complete corrected JSON object."})

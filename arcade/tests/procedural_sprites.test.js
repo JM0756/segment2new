@@ -110,3 +110,47 @@ test('composable entities and props preserve the requested silhouette, material 
     assert.notEqual(render({hasGlow:true,accessoryType:'antenna'}),render({hasGlow:false,accessoryType:'band'}));
   }
 });
+
+test('period, botanical, lab and orbital handlers have distinct silhouettes',()=>{
+  const suits=['noir_street','conservatory','industrial_lab','space_observatory'].map(sceneType=>
+    paint(sprites.drawHandlerAvatar,{environment:{sceneType}}));
+  assert.equal(new Set(suits).size,4);
+  assert.equal(paint(sprites.drawHandlerAvatar,{titleScreen:{artStyle:'noir_brass'}}),suits[0]);
+  assert.equal(suits[0].includes(JSON.stringify(['fillRect','#101c2b',-5,-30,16,7])),false);
+  assert.ok(suits[3].includes(JSON.stringify(['fillRect','#101c2b',-5,-30,16,7])));
+});
+
+test('bay check-in counter and class label clear the console at every tally',()=>{
+  const {ctx}=surface();ctx.imageSmoothingEnabled=false;ctx.arc=()=>{};
+  for(const count of [0,1,12,99]){
+    const tally=sprites.drawBayTally(ctx,150,120,count,200,'#ace');
+    const consoleBox=sprites.footprint(150,120,24,44);
+    const label=sprites.drawWorldLabel(ctx,150,135,'01 · Field Agent',{width:300,height:190},[tally,consoleBox]);
+    assert.ok(tally.y+tally.height<consoleBox.y && consoleBox.y+consoleBox.height<label.y);
+  }
+});
+
+test('only the classifier controller exposes an escort link',()=>{
+  const world=require('../Feature-Classifier/source/default.json').world_physics;
+  for(const kind of Object.keys(require('../floor_plans.json'))){
+    const pilot=engine.controller(world,undefined,kind);
+    if(kind==='classifier'){pilot.inspect();assert.equal(pilot.tethered,true);}
+    else for(const key of ['tethered','specimen','inspect','release','follow'])assert.equal(key in pilot,false,kind);
+  }
+});
+
+test('checkpoint evaluation sweeps in-place records and reports all four outcomes',()=>{
+  const round=require('../Alert-Dial/source/game').createRound({theme:{options:['Clear','Incident']},
+    mechanics:{records:[[1,0],[2,1],[3,0],[4,1]],cutoffs:[1,3]}});
+  round.tune(1);
+  assert.equal(round.view().calibration.evaluated,false);
+  const result=round.submit(),state=round.view().calibration;
+  assert.equal(result.actor,undefined);assert.equal(result.calibration,true);assert.equal(state.cutoff,3);
+  const {ctx,calls}=surface();ctx.arc=()=>{};ctx.imageSmoothingEnabled=false;
+  const render=t=>sprites.drawCalibration(ctx,600,220,state,t,900,'#abc',[],{width:600,height:220});
+  render(.3);const early=calls.find(call=>call[0]==='moveTo');
+  calls.length=0;render(1);
+  assert.ok(calls.find(call=>call[0]==='moveTo')[2]>early[2]);
+  for(const status of ['ALERT · HIT','FALSE ALARM','CLEARED','MISSED'])
+    assert.ok(calls.some(([op,line])=>op==='text' && line.endsWith(status)));
+});

@@ -1,7 +1,7 @@
 const shuffleDeck=typeof module==='undefined'?shuffled:require('../../shuffle.js');
 function createRound({mechanics:m,theme:t}) {
   const records=shuffleDeck(m.records);
-  const auras=records.map(()=>Number(Math.random()<0.5));
+  let evaluated=false;
   const stops=[...new Set(m.cutoffs)].sort((a,b)=>a-b);
   let i=0, moves=0, note='',done=false;
   function stats(index) {
@@ -12,7 +12,7 @@ function createRound({mechanics:m,theme:t}) {
     }
     return {hits,fp,miss,cost:fp*(m.falseAlarmCost||1)+miss*(m.missCost||1)};
   }
-  function tune(index){i=Math.min(stops.length-1,Math.max(0,index));moves++;done=false;note='';}
+  function tune(index){i=Math.min(stops.length-1,Math.max(0,index));moves++;evaluated=false;done=false;note='';}
   return {
     view(){
       const {hits,fp,miss,cost}=stats(i);
@@ -21,7 +21,9 @@ function createRound({mechanics:m,theme:t}) {
         metric:'Alert Precision',value:Math.round(100*hits/(hits+fp||1)),range:[i,stops.length-1],
         detail:'Recall '+Math.round(100*hits/(hits+miss||1))+'% · Missed '+miss+' · Cost '+cost+
           ' (false alarm ×'+(m.falseAlarmCost||1)+', miss ×'+(m.missCost||1)+')',
-        actors:records.map(([s,c],n)=>({slot:c,badge:c,aura:auras[n],label:t.options[c]+' · '+s})),note,done,
+        calibration:{cutoff:stops[i],min:Math.min(...stops,...records.map(r=>r[0])),max:Math.max(...stops,...records.map(r=>r[0])),evaluated,
+          candidates:records.map(([score,label])=>({score,status:score>=stops[i]?(label?'ALERT · HIT':'FALSE ALARM'):(label?'MISSED':'CLEARED')}))},
+        actors:records.map(([s,c])=>({slot:c,label:t.options[c]+' · '+s})),note,done,
         legend:['RISK · score carried by each agent','CUTOFF · scores at or above it trigger an alert'],
         guide:moves?'Step 2/2 · Submit the cutoff with the lowest error cost [SPACE].':'Step 1/2 · Use E at the left or right sensor to adjust the cutoff.',
         submit:'Evaluate checkpoint'};
@@ -34,8 +36,7 @@ function createRound({mechanics:m,theme:t}) {
     submit(){if(!moves){note='Set a cutoff before evaluating the checkpoint.';return;}
       const cost=stats(i).cost;done=cost===Math.min(...stops.map((_,j)=>stats(j).cost));
       note=done?'CHECKPOINT CLEAR!':stats(i).fp?'FALSE ALARM! Try a higher cutoff.':'MISSED INCIDENT! Try a lower cutoff.';
-      const actor=Math.max(0,records.findIndex(([score,c])=>((score>=stops[i])!==Boolean(c))===!done));
-      return {actor,correct:done,text:done?'+100 MATCH!':'WRONG! Actual: '+t.options[records[actor][1]]};}
+      evaluated=true;return {calibration:true,correct:done};}
   };
 }
 if(typeof module!=='undefined')module.exports={createRound};

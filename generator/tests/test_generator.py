@@ -1513,3 +1513,107 @@ def test_gateway_display_copy_is_clean_without_changing_scoring_ids(tmp_path, ga
         assert saved["theme"]["featureLabels"]["round"]=="Curved Rim"
     if cfg["archetype"]=="retrieval":
         assert "Keep this evidence." in names[0]
+
+
+@pytest.mark.parametrize("game", ARCHETYPES)
+@pytest.mark.parametrize("revision", [False, True])
+def test_all_tiers_normalize_custom_cues_before_schema_validation(tmp_path, game, revision):
+    from jsonschema import Draft202012Validator
+    from generator.schemas import level_schema
+
+    source = ARCADE / game / "source"
+    schema = Draft202012Validator(level_schema(source))
+    client = Mock(model="test")
+    entries = {}
+    for n in (1, 2, 3):
+        entry = {
+            "material": {"name": f"Slate {n}", "providerAnnotation": "discard"},
+            "traits": {"ash_spark": {"values": ["dim", "bright"]}},
+            "mechanics": {"signals": {"custom_tempo": [1, n]}},
+            "environment": {"pulse": f"rhythm {n}", "weather": {"pulse": 2}},
+            "entities": [{"attributes": {"texture": "smooth"}, "ash_spark": n, "pulse": False,
+                          "editorNote": "discard"}],
+            "titleScreen": {"editorNote": "discard"},
+        }
+        if n == 3:
+            entry["environment"].update(platform={"material": "brushed metal"})
+        entries[f"level{n}"] = entry
+    client.complete.return_value = json.dumps({"material":"shared slate","attributes":{"grain":"fine"}, **entries})
+    opts = dict(root=tmp_path, log=tmp_path/"log", bundle={}, raise_on_failure=True)
+    start = 2 if revision else 1
+    order = [start, *(n for n in (1, 2, 3) if n != start)]
+    anchor = None
+    for n in order:
+        original = cli.tier_default(source, n) if revision and not anchor else None
+        path = generate(client, game, "Materials", "Signal survey", n, previous=anchor,
+                        revision=original, instruction="Add slate" if original else None, **opts)
+        anchor = anchor or path
+        cfg = json.loads(path.read_text())
+        schema.validate(cfg)
+        assert json.loads(path.with_suffix(".meta.json").read_text())["attempts"] == 1
+        assert "editorNote" not in path.read_text() and "providerAnnotation" not in path.read_text()
+        assert cfg["theme"]["features"] == {"grain":"fine", "ash_spark": {"values": ["dim", "bright"]},
+                                            "custom_tempo": [1, n], "pulse": f"rhythm {n}"}
+        assert cfg["environment"]["entities"][0]["features"] == {"texture":"smooth", "ash_spark":n, "pulse":False}
+        platform = cfg["environment"]["platform"]
+        assert platform["material"] == ("brushed metal" if n == 3 else {"name": f"Slate {n}"})
+        assert cfg["environment"]["weather"]["pulseHz"] == 2
+    client.complete.assert_called_once()
+
+
+@pytest.mark.parametrize("game", ARCHETYPES)
+def test_invalid_upper_tiers_use_local_progression_and_finish_bundle(tmp_path, game):
+    client = Mock(model="test")
+    invalid = {"titleScreen": {"fontStyle": "unavailable"}}
+    client.complete.return_value = json.dumps({"level1": {"theme":{"title":"Amber Watch"}},
+                                              "level2":invalid,"level3":invalid})
+    opts = dict(root=tmp_path, log=tmp_path/"log", bundle={}, raise_on_failure=True)
+    args = client, game, "Evidence", "Amber Watch"
+    first = generate(*args, 1, **opts)
+    for tier in (2, 3):
+        path = generate(*args, tier, previous=first, **opts)
+        meta = json.loads(path.with_suffix(".meta.json").read_text())
+        assert "failed validation" in meta["fallback_reason"]
+        cfg = json.loads(path.read_text())
+        assert cfg["theme"]["title"] == "Amber Watch"
+        assert cli.validate(ARCADE/game/"source", game, cfg, tier) is None
+        assert cfg["mechanics"] != json.loads(first.read_text())["mechanics"]
+    client.complete.assert_called_once()
+
+
+@pytest.mark.parametrize("tier", [2, 3])
+def test_classifier_keyed_features_keep_their_scoring_ids_and_per_entity_attributes(tmp_path, tier):
+    game = "Feature-Classifier"
+    cfg = cli.tier_default(ARCADE/game/"source", tier)
+    # Both a global presentation map and a gameplay feature named pulse are valid.
+    cfg = json.loads(json.dumps(cfg).replace('"pulse"', '"cadence"').replace('"aura"', '"pulse"'))
+    cfg["features"] = {"ash_spark": "red"}
+    cfg["mechanics"]["features"] = {f["name"]: {k:v for k,v in f.items() if k != "name"}
+                                      for f in cfg["mechanics"]["features"]}
+    for case in cfg["mechanics"]["curveballs"]:
+        case["pulse"] = case["item"].pop("pulse")
+        case["item"]["ash_spark"] = "bright"
+    cfg["theme"]["environment"]["material"] = "slate"
+    cfg["theme"]["class0"] = {"name":cfg["theme"]["options"][0],"traits":{"ash_spark":"dim"},"pulse":"slow"}
+    path, record, _ = run(tmp_path,[json.dumps(cfg)],game,tier)
+    saved = json.loads(path.read_text())
+    assert record["first_pass_success"]
+    assert saved["environment"]["platform"]["material"] == "slate"
+    assert saved["theme"]["features"] == {"ash_spark":"red"}
+    assert saved["theme"]["class0"]["features"] == {"ash_spark":"dim","pulse":"slow"}
+    assert any(f["name"] == "pulse" and f["role"] == "spurious" for f in saved["mechanics"]["features"])
+    for case, authored in zip(saved["mechanics"]["curveballs"], cfg["mechanics"]["curveballs"]):
+        assert case["item"]["pulse"] == authored["pulse"] and "pulse" not in case
+        assert case["features"] == {"ash_spark": "bright"}
+
+
+def test_rejected_upper_anchor_physics_does_not_poison_sibling_tiers(tmp_path):
+    client = Mock(model="test")
+    client.complete.return_value = json.dumps({"level2":{"world_physics":{"surface":{"drag":"invalid"}}}})
+    args = client,"Search-Desk","Sequence","Stone archive"
+    opts = dict(root=tmp_path, log=tmp_path/"log", bundle={}, raise_on_failure=True)
+    second = generate(*args,2,**opts)
+    for tier in (1,3):
+        path = generate(*args,tier,previous=second,**opts)
+        assert cli.validate(ARCADE/"Search-Desk"/"source", "Search-Desk", json.loads(path.read_text()), tier) is None
+    client.complete.assert_called_once()
