@@ -41,7 +41,7 @@ python generator/generate.py --topic "Overfitting" --theme "Nuclear Fallout: Hum
 
 Feature-Classifier is the default. Other choices are Signal-Sorter, Alert-Dial, Claim-Inspector, Neighborhood-Vote, Reward-Workshop, and Search-Desk. Levels 1, 2, and 3 target Literacy, Fluency, and Competency. Every archetype includes playable fixtures for all three tiers.
 
-Each accepted activity prints its path under `generated/<archetype>/`. You can send the JSON object to the game's iframe using `LOAD_CONFIG`. The adjacent `.meta.json` records provenance. Use `--regenerate-level 3` to generate all three tiers with a shared filename stem. The second prompt includes the accepted Level 1 config. After three failed attempts the command exits with status 1 and retains any accepted first level.
+Each accepted activity prints its path under `generated/<archetype>/`. You can send the JSON object to the game's iframe using `LOAD_CONFIG`. The adjacent `.meta.json` records provenance. Use `--regenerate-level 3` to generate all three tiers with a shared filename stem. The second prompt includes the accepted Level 1 config. After three unusable gateway completions, the generator can build a local level from the prompt and tier template.
 
 To playtest an activity, serve the repository root:
 
@@ -53,7 +53,7 @@ Open `http://localhost:8000/arcade/Feature-Classifier/source/index.html?config=.
 
 ## Generate sprites
 
-Add `--generate-sprites` (or select **2D Sprites** in Studio) to generate two characters and a matching arena background. Higher tiers reuse the characters and generate a separate arena background. Without images, the cards and games draw the floor, palette and props from the activity’s environment.
+All seven archetypes draw their panorama, deck, machines, props, and fallback sprites locally. The level selects scenery with `environment.sceneType`, `environment.palette`, and `environment.platform.pattern`. Default generation makes zero image requests. Add `--generate-sprites` (or select **2D Sprites** in Studio) for optional character art.
 
 ```sh
 export IMAGE_PROVIDER="auto"
@@ -62,8 +62,8 @@ python generator/generate.py --archetype Feature-Classifier --topic "Overfitting
 
 Studio loads the repository-root `.env` at startup. The image client reloads it before selecting providers, and file values override shell values. With the default `IMAGE_PROVIDER=auto`, each requested asset uses the first available provider in this order.
 
-1. Retro Diffusion uses `RETRODIFFUSION_API_KEY` for 128×128 characters and 384×216 backgrounds.
-2. PixelLab Pixflux uses `PIXELLAB_API_KEY`. Set `PIXELLAB_BASE_URL` to override its v1 API base.
+1. Retro Diffusion uses `RETRODIFFUSION_API_KEY` for 128×128 characters.
+2. Enable PixelLab Pixflux with `USE_PIXELLAB=true` and `PIXELLAB_API_KEY`. A depleted key is skipped for the rest of the process. Set `PIXELLAB_BASE_URL` to override its v1 API base.
 3. Cloudflare diffusion uses the FreeLLMAPI image gateway. Set `IMAGE_BASE_URL` and `IMAGE_API_KEY` to override the text gateway URL and key. The default `IMAGE_MODEL` is `@cf/black-forest-labs/flux-1-schnell`.
 4. The arcade draws a procedural character or environment if all requests for that asset fail.
 
@@ -71,7 +71,7 @@ Set `IMAGE_PROVIDER=retrodiffusion` to use Retro Diffusion exclusively, includin
 
 The generated levels reference PNGs in the adjacent `assets/` directory. Keep that directory alongside the JSON when copying an activity. The games resolve asset paths relative to the JSON selected by `?config=` and also accept image data URIs. Serve the arcade folder with its shared renderer and stylesheets.
 
-If diffusion fails, the generator saves the validated text activity and records the provider error under `sprite_error` in its metadata and generation log. If only the background request fails, the character images remain playable against the procedural scene.
+If diffusion fails, the generator saves the validated text activity and records the provider error under `sprite_error` in its metadata and generation log.
 
 ## Test and report
 

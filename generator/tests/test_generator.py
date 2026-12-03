@@ -13,6 +13,7 @@ import pytest
 from PIL import Image
 
 from generator import generate as cli
+from generator.labels import normalize_display
 from generator.image_client import ImageClient, ImageGenerationError
 from generator.generate import ARCHETYPES, generate
 from generator.llm_client import APIError, LLMClient
@@ -22,6 +23,8 @@ from generator.metrics import summarize
 @pytest.fixture(autouse=True)
 def isolated_image_provider(monkeypatch,tmp_path):
     monkeypatch.setattr("generator.image_client._exhausted_retro_keys", set())
+    monkeypatch.setattr("generator.image_client._exhausted_pixel_keys", set())
+    monkeypatch.delenv("USE_PIXELLAB", raising=False)
     monkeypatch.setattr("generator.image_client.REPO_ROOT",tmp_path/"test-settings")
     monkeypatch.delenv("ENABLE_ANIMATED_SPRITES", raising=False)
     monkeypatch.setenv("RETRODIFFUSION_API_KEY", "")
@@ -49,16 +52,18 @@ def test_first_pass(tmp_path, game):
     cfg = default(game)
     path, record, client = run(tmp_path, ["```json\n" + json.dumps(cfg) + "\n```"], game)
     prompt = json.loads(client.complete.call_args.args[0][1]["content"])
-    for name in ("config_schema", "default", "levels"):
+    assert "$ref" not in json.dumps(prompt["config_schema"])
+    for name in ("default", "levels"):
         fixture = ARCADE / game / "source" / f"{name}.json"
         assert prompt[name] == json.loads(fixture.read_text())
     saved = json.loads(path.read_text())
     if game == "Signal-Sorter":
         for key in "emitterLabel coreALabel coreBLabel sinkLabel lowLabel highLabel lowColor highColor".split():
             assert saved["theme"].pop(key)
-    if game in ("Feature-Classifier","Signal-Sorter"):
-        assert saved.pop("environment")["platform"]
-        assert saved.pop("titleScreen")["catchyTitle"]
+    assert saved.pop("environment")["platform"]
+    assert saved.pop("titleScreen")["catchyTitle"]
+    assert saved.pop("levels") == [1]
+    normalize_display(cfg)
     assert saved == cfg
     assert record["passed"] and record["first_pass_success"]
     assert record["attempts"] == 1
@@ -68,17 +73,17 @@ def test_first_pass(tmp_path, game):
 def test_validator_error_is_returned_verbatim(tmp_path):
     cfg = default("Feature-Classifier")
     bad = copy.deepcopy(cfg)
-    del bad["theme"]["title"]
+    bad["theme"]["title"] = 42
     path, row, client = run(tmp_path, [json.dumps(bad), json.dumps(cfg)])
     repair = client.complete.call_args.args[0][-2]["content"]
     assert "schema_validation_error:\nFAIL" not in repair  # validator prints raw error lines
-    assert "schema_validation_error:\n'title' is a required property\n" in repair
+    assert "schema_validation_error:\n42 is not of type 'string'\n" in repair
     assert path and row["attempts"] == 2 and not row["first_pass_success"]
     assert row["failure_categories"] == ["schema_validation_error"]
 
 
 def test_retry_cap(tmp_path):
-    path, row, client = run(tmp_path, ["{", APIError("offline"), "{}"])
+    path, row, client = run(tmp_path, ["{", APIError("offline"), '{"archetype":"invalid"}'])
     assert path is None and not row["passed"] and not row["first_pass_success"]
     assert row["attempts"] == client.complete.call_count == 3
     assert row["failure_categories"] == ["json_parse_error","api_error","schema_validation_error"]
@@ -181,8 +186,8 @@ def test_partial_bundle_uses_one_completion(tmp_path):
         path = generate(*args,n,previous=first,**opts)
         if n == 2:
             theme = json.loads(path.read_text())["theme"]
-            assert theme["title"] == "Forest detective" and theme["hint"] == "Read the echoes"
-    assert json.loads(first.read_text())["theme"]["title"] == "Forest detective"
+            assert theme["title"] == "Forest Detective" and theme["hint"] == "Read the echoes"
+    assert json.loads(first.read_text())["theme"]["title"] == "Forest Detective"
     client.complete.assert_called_once()
 
 
@@ -230,7 +235,7 @@ def test_sprite_cli_pair(tmp_path, monkeypatch, failure, capsys):
     monkeypatch.setattr(cli, "LLMClient", lambda: text)
     ok = {"b64_json": base64.b64encode(PNG).decode()}
     error = HTTPError("http://localhost:3001", 500, "Unavailable", {}, BytesIO(b"provider busy"))
-    responses = [image_response(ok), error, image_response(ok)] if failure else [image_response(ok) for _ in range(4)]
+    responses = [image_response(ok), error if failure else image_response(ok)]
     send = Mock(side_effect=responses)
     monkeypatch.setattr("generator.image_client.urlopen", send)
     log = tmp_path / "runs.jsonl"
@@ -242,11 +247,11 @@ def test_sprite_cli_pair(tmp_path, monkeypatch, failure, capsys):
     directory = tmp_path / "generated/Search-Desk"
     first_path, = directory.glob("*_L1.json")
     theme = json.loads(first_path.read_text())["theme"]
-    assert send.call_count == (3 if failure else 4)
+    assert send.call_count == 2
     assert "class0_prompt" in str(json.loads(text.complete.call_args.args[0][1]["content"])["constraints"])
     if failure:
         assert "class0Sprite" in theme and "class1Sprite" not in theme
-        assert (directory/theme["backgroundSprite"]).is_file()
+        assert "backgroundSprite" not in theme
         assert "provider busy" in capsys.readouterr().err
         for path in [first_path.with_suffix(".meta.json"), log]:
             assert "provider busy" in json.loads(path.read_text())["sprite_error"]
@@ -254,9 +259,7 @@ def test_sprite_cli_pair(tmp_path, monkeypatch, failure, capsys):
         second_path, = directory.glob("*_L2.json")
         second_theme = json.loads(second_path.read_text())["theme"]
         assert theme["sprites"] == second_theme["sprites"]
-        assert theme["backgroundSprite"] != second_theme["backgroundSprite"]
-        assert Image.open(directory/theme["backgroundSprite"]).size == (320, 180)
-        assert theme["environment"]["setting_name"] in json.loads(send.call_args.args[0].data)["prompt"]
+        assert "backgroundSprite" not in theme and "backgroundSprite" not in second_theme
         for slot in ("class0_asset", "class1_asset"):
             assert Image.open(directory / theme["sprites"][slot]).mode == "RGBA"
 
@@ -318,9 +321,8 @@ def test_chat_refine_post_repairs_setting(tmp_path, monkeypatch, recover):
     local.write_text(json.dumps(cfg))
     cfg["theme"]["setting"] = "Compare the speakeasy ledger with the witness account."
     client = Mock(model="test")
-    client.complete.side_effect = ["{}", "```json\n"+json.dumps(cfg)+"\n```"] if recover else ["{}"]*3
-    if recover:
-        client.complete.side_effect = ["{}", json.dumps(cfg), *[(ARCADE/game/f"source/level{tier}.json").read_text() for tier in (2,3)]]
+    invalid = json.dumps({"archetype": "invalid"})
+    client.complete.side_effect = [invalid, json.dumps(cfg)] if recover else [invalid]*3
     monkeypatch.setattr(server, "ROOT", tmp_path)
     monkeypatch.setattr(server, "catalog", lambda: [dict(game=game, levels={1:path})])
     monkeypatch.setattr(server, "LLMClient", lambda: client)
@@ -336,10 +338,11 @@ def test_chat_refine_post_repairs_setting(tmp_path, monkeypatch, recover):
     status, result = handler.respond.call_args.args
     assert result["ok"] is recover
     messages = client.complete.call_args_list[0].args[0]
-    assert any("'mechanics' is a required property" in m["content"] for m in messages)
+    assert any("schema_validation_error" in m["content"] for m in messages)
     if recover:
-        assert status == 200 and result["config"] == cfg
-        assert json.loads((tmp_path/result["config_path"][1:]).read_text()) == cfg
+        assert status == 200 and result["config"]["environment"]["sceneType"] == "noir_street"
+        assert {key:result["config"][key] for key in cfg} == cfg
+        assert json.loads((tmp_path/result["config_path"][1:]).read_text()) == result["config"]
     else:
         assert status == 502 and "3 attempts" in result["error"]
         assert client.complete.call_count == 3
@@ -431,15 +434,15 @@ def test_chat_refine_applies_world_edits_to_existing_tiers(tmp_path, monkeypatch
         assert all(world["structures"][side]["style"]=="wooden corral" for side in ("leftTarget","rightTarget"))
         assert cfg["mechanics"] == originals[n]["mechanics"]
         assert cfg["theme"]["title"] == originals[n]["theme"]["title"]
-        assert (path.parent/cfg["theme"]["backgroundSprite"]).read_bytes() == PNG
+        assert "backgroundSprite" not in cfg["theme"] and cfg["environment"]["platform"]
     client.complete.assert_called_once()
 
 
 def test_classifier_custom_names_values_and_narration_on_every_tier(tmp_path):
     client = Mock(model="test")
-    identity = {"title":"Orchard inspection", "class0":{"name":"Apple"},
+    identity = {"title":"Orchard Inspection", "class0":{"name":"Apple"},
                 "class1":{"name":"Pear"}, "trueFeature":{"name":"Stem","values":["Forked","Single"]},
-                "spuriousFeatures":[{"name":"Crate paint","values":["Ochre","Indigo"]}]}
+                "spuriousFeatures":[{"name":"Crate Paint","values":["Ochre","Indigo"]}]}
     client.complete.return_value = json.dumps({"level1":{"theme":identity},
                                                "level2":cli.tier_default(ARCADE/"Feature-Classifier/source",2)})
     opts = dict(bundle={},root=tmp_path,log=tmp_path/"log",raise_on_failure=True)
@@ -450,10 +453,10 @@ def test_classifier_custom_names_values_and_narration_on_every_tier(tmp_path):
         theme = json.loads(path.read_text())["theme"]
         assert all(theme[k]==v for k,v in identity.items())
         assert theme["options"] == ["Apple","Pear"]
-        assert set(("Forked","Single","Stem","Ochre","Indigo","Crate paint")) <= set(theme["featureLabels"].values())
+        assert set(("Forked","Single","Stem","Ochre","Indigo","Crate Paint")) <= set(theme["featureLabels"].values())
         text = json.dumps(theme).lower()
         assert all(stock not in text for stock in ("crew","android","circular seal","serrated seal","hull seal"))
-        assert all(word in theme["hint"] for word in ("Forked","Single","Apple","Pear","Crate paint"))
+        assert all(word in theme["hint"] for word in ("Forked","Single","Apple","Pear","Crate Paint"))
     client.complete.assert_called_once()
 
 
@@ -496,6 +499,7 @@ def test_cutout_starts_at_every_border():
 
 @pytest.mark.parametrize("slot", ["class0", "class1", "backgroundSprite"])
 def test_pixflux_routes_native_art(tmp_path, monkeypatch, slot):
+    monkeypatch.setenv("USE_PIXELLAB", "true")
     monkeypatch.setenv("PIXELLAB_API_KEY", "pixel-test")
     monkeypatch.setenv("PIXELLAB_BASE_URL", "https://pixflux.example/v1/")
     monkeypatch.setenv("IMAGE_API_KEY", "separate-gateway-key")
@@ -530,19 +534,19 @@ def test_llm_cannot_supply_unowned_background_path(tmp_path):
     corrected = default("Feature-Classifier")
     corrected["theme"]["backgroundSprite"] = "assets/invented.png"
     path,row,_ = run(tmp_path,[json.dumps(cfg),json.dumps(corrected)])
-    assert row["attempts"] == 2
+    assert row["attempts"] == 1
     theme = json.loads(path.read_text())["theme"]
-    assert "backgroundSprite" not in theme and theme["environment"]["preset"] == "space-station"
+    assert "backgroundSprite" not in theme and theme["environment"]["setting_name"]
 
 
-def test_background_failure_retains_characters_and_procedural_scene(tmp_path, monkeypatch):
+def test_optional_characters_use_procedural_scene(tmp_path, monkeypatch):
     config = default("Alert-Dial")
     config["theme"]["sprites"] = dict(class0_prompt="crew", class1_prompt="android")
     client = Mock(provider_errors=[],providers={})
-    client.generate.side_effect = ["assets/a.png", "assets/b.png", ImageGenerationError("busy")]
+    client.generate.side_effect = ["assets/a.png", "assets/b.png"]
     monkeypatch.setattr(cli, "ImageClient", lambda: client)
     warning = cli.attach_sprites(config, None, ARCADE/"Alert-Dial/source", "Alert-Dial", 1, tmp_path, "test")
-    assert "busy" in warning
+    assert warning is None and client.generate.call_count == 2
     assert config["theme"]["sprites"]["class1_asset"] == "assets/b.png"
     assert config["theme"]["environment"]["floor_style"] == "asphalt"
     assert "backgroundSprite" not in config["theme"]
@@ -567,12 +571,17 @@ def test_generate_class_sprites_for_arena_games(tmp_path, monkeypatch, game):
     text = Mock(model="mock")
     text.complete.return_value = json.dumps(default(game))
     images = Mock(provider_errors=[],providers={})
-    images.generate.side_effect = lambda _, directory, stem, slot: f"assets/{slot}.png"
+    def draw(_, directory, stem, slot):
+        asset = Path("assets") / f"{slot}.png"
+        (directory / asset.parent).mkdir(exist_ok=True)
+        (directory / asset).write_bytes(PNG)
+        return asset.as_posix()
+    images.generate.side_effect = draw
     monkeypatch.setattr(cli, "ImageClient", lambda: images)
     path = generate(text, game, "Activity", "Archive", 1, root=tmp_path, log=tmp_path/"log",
                     generate_sprites=True)
     theme = json.loads(path.read_text())["theme"]
-    assert [call.args[-1] for call in images.generate.call_args_list] == ["class0","class1","backgroundSprite"]
+    assert [call.args[-1] for call in images.generate.call_args_list] == ["class0","class1"]
     for i in range(2):
         assert theme[f"class{i}Sprite"] == theme["sprites"][f"class{i}_asset"] == f"assets/class{i}.png"
         assert theme["options"][i] in images.generate.call_args_list[i].args[0]
@@ -588,6 +597,7 @@ def test_generator_repairs_missing_and_unknown_layouts(tmp_path):
     path, record, _ = run(tmp_path, map(json.dumps, [old, invalid, correct]))
     assert path and record["attempts"] == 3
     saved = json.loads(path.read_text())
+    normalize_display(correct)
     assert {k:saved[k] for k in correct} == correct
 
 
@@ -629,6 +639,7 @@ def test_pixflux_payload_formats_and_timeout(tmp_path,monkeypatch,format):
     if format=="url":
         payload={"url":"https://images.example/scene.png"}
     send=Mock(side_effect=[BytesIO(json.dumps(payload).encode()),BytesIO(PNG)])
+    monkeypatch.setenv("USE_PIXELLAB", "true")
     monkeypatch.setenv("PIXELLAB_API_KEY","test")
     monkeypatch.setattr("generator.image_client.urlopen",send)
     asset=ImageClient().generate("A forest",tmp_path,"tier3","backgroundSprite")
@@ -663,7 +674,7 @@ def test_third_tier_inherits_noise_labels_introduced_in_second_tier(tmp_path):
     assert record["first_pass_success"]
     config = json.loads(third.read_text())
     noise = next(f for f in config["mechanics"]["features"] if f["role"] == "noise")
-    assert config["theme"]["featureLabels"][noise["name"]] == "Forest echo"
+    assert config["theme"]["featureLabels"][noise["name"]] == "Forest Echo"
 
 
 def animation_frame(color):
@@ -674,6 +685,7 @@ def animation_frame(color):
 
 @pytest.mark.parametrize("enable_via_env", [True, False])
 def test_animation_sheet_and_static_fallback(tmp_path, monkeypatch, enable_via_env):
+    monkeypatch.setenv("USE_PIXELLAB", "true")
     monkeypatch.setenv("PIXELLAB_API_KEY", "test-key")
     monkeypatch.setenv("ENABLE_ANIMATED_SPRITES", str(enable_via_env).lower())
     text = Mock(model="mock")
@@ -712,6 +724,7 @@ def test_animation_sheet_and_static_fallback(tmp_path, monkeypatch, enable_via_e
 def test_incomplete_animation_keeps_static_reference(tmp_path, monkeypatch):
     path = tmp_path/"class0.png"
     path.write_bytes(PNG)
+    monkeypatch.setenv("USE_PIXELLAB", "true")
     monkeypatch.setenv("PIXELLAB_API_KEY", "test")
     send = Mock(return_value=BytesIO(b'{"images":[]}'))
     monkeypatch.setattr("generator.image_client.urlopen", send)
@@ -727,6 +740,7 @@ def test_incomplete_animation_keeps_static_reference(tmp_path, monkeypatch):
 @pytest.mark.parametrize("field", ["base64_images", "images", "data"])
 def test_retro_first_and_png_dimensions(tmp_path, monkeypatch, slot, size, style, field):
     monkeypatch.setenv("RETRODIFFUSION_API_KEY", "retro-test")
+    monkeypatch.setenv("USE_PIXELLAB", "true")
     monkeypatch.setenv("PIXELLAB_API_KEY", "pixel-test")
     encoded = base64.b64encode(PNG).decode()
     item = {"b64_json":encoded} if field == "data" else encoded
@@ -751,6 +765,7 @@ def test_retro_first_and_png_dimensions(tmp_path, monkeypatch, slot, size, style
 @pytest.mark.parametrize("failure", [402,429,"timeout","malformed"])
 def test_retro_failure_falls_through_to_pixellab(tmp_path, monkeypatch, failure, caplog):
     monkeypatch.setenv("RETRODIFFUSION_API_KEY","retro-test")
+    monkeypatch.setenv("USE_PIXELLAB", "true")
     monkeypatch.setenv("PIXELLAB_API_KEY","pixel-test")
     if isinstance(failure,int):
         failed = HTTPError("retro",failure,"busy",{},BytesIO(b"unavailable"))
@@ -772,6 +787,7 @@ def test_retro_failure_falls_through_to_pixellab(tmp_path, monkeypatch, failure,
 @pytest.mark.parametrize("gateway_fails", [False,True])
 def test_all_assets_follow_waterfall_and_log_sources(tmp_path,monkeypatch,gateway_fails):
     monkeypatch.setenv("RETRODIFFUSION_API_KEY","retro-test")
+    monkeypatch.setenv("USE_PIXELLAB", "true")
     monkeypatch.setenv("PIXELLAB_API_KEY","pixel-test")
     monkeypatch.setenv("IMAGE_API_KEY","image-test")
     def respond(request,timeout):
@@ -785,13 +801,14 @@ def test_all_assets_follow_waterfall_and_log_sources(tmp_path,monkeypatch,gatewa
     text=Mock(model="test")
     text.complete.return_value=json.dumps(default("Feature-Classifier"))
     path=generate(text,"Feature-Classifier","Features","Forest",1,root=tmp_path,log=tmp_path/"log",generate_sprites=True)
-    assert send.call_count==7 and path.is_file()
+    assert send.call_count==4 and path.is_file()
     expected=dict.fromkeys(("class0","class1","backgroundSprite"),"procedural" if gateway_fails else "cloudflare")
+    expected["backgroundSprite"]="procedural"
     for file in (path.with_suffix(".meta.json"),tmp_path/"log"):
         assert json.loads(file.read_text())["asset_providers"]==expected
     theme=json.loads(path.read_text())["theme"]
     assert bool(theme.get("class0Sprite")) is not gateway_fails
-    assert bool(theme.get("backgroundSprite")) is not gateway_fails
+    assert "backgroundSprite" not in theme
 
 
 def test_theme_identity_survives_template_and_missing_final_tier(tmp_path):
@@ -811,6 +828,7 @@ def test_theme_identity_survives_template_and_missing_final_tier(tmp_path):
 
 def test_explicit_cloudflare_skips_paid_providers_and_reuses_character_provenance(tmp_path,monkeypatch):
     monkeypatch.setenv("RETRODIFFUSION_API_KEY","retro")
+    monkeypatch.setenv("USE_PIXELLAB", "true")
     monkeypatch.setenv("PIXELLAB_API_KEY","pixel")
     monkeypatch.setenv("IMAGE_PROVIDER","cloudflare")
     send=Mock(side_effect=lambda *_args,**_kwargs:image_response({"b64_json":base64.b64encode(PNG).decode()}))
@@ -821,14 +839,14 @@ def test_explicit_cloudflare_skips_paid_providers_and_reuses_character_provenanc
     opts=dict(bundle={},root=tmp_path,log=tmp_path/"log",generate_sprites=True,raise_on_failure=True)
     first=generate(*args,1,**opts)
     paths=[first]+[generate(*args,tier,previous=first,**opts) for tier in (2,3)]
-    assert send.call_count==5
+    assert send.call_count==2
     assert all(call.args[0].full_url.endswith("/images/generations") for call in send.call_args_list)
     for path in paths:
         providers=json.loads(path.with_suffix(".meta.json").read_text())["asset_providers"]
-        assert providers==dict.fromkeys(("class0","class1","backgroundSprite"),"cloudflare")
+        assert providers=={"class0":"cloudflare","class1":"cloudflare","backgroundSprite":"procedural"}
     themes=[json.loads(path.read_text())["theme"] for path in paths]
     assert len({theme["class0Sprite"] for theme in themes})==1
-    assert len({theme["backgroundSprite"] for theme in themes})==3
+    assert all("backgroundSprite" not in theme for theme in themes)
 
 
 @pytest.mark.parametrize("status", [402, 400])
@@ -836,6 +854,7 @@ def test_retro_balance_failure_skips_to_pixellab_across_clients(tmp_path, monkey
     from generator import image_client
     (tmp_path/".env").write_text("RETRODIFFUSION_API_KEY=file-key\nIMAGE_PROVIDER=retrodiffusion\n")
     monkeypatch.setattr(image_client, "REPO_ROOT", tmp_path)
+    monkeypatch.setenv("USE_PIXELLAB", "true")
     monkeypatch.setenv("PIXELLAB_API_KEY", "pixel-test")
     calls = []
     def respond(request, timeout):
@@ -880,9 +899,9 @@ def test_missing_cue_labels_are_normalized_before_first_validation(tmp_path,embe
     assert record["first_pass_success"] and client.complete.call_count==1
     accepted = json.loads(path.read_text())
     labels = accepted["theme"]["featureLabels"]
-    assert labels["core"]=="Core" and labels["spiky"]=="Cut crystal"
-    assert labels["aura"]==("Mist hue" if embedded else "Aura")
-    assert labels["crimson_mist"]==("Ember cloud" if embedded else "Crimson mist")
+    assert labels["core"]=="Core" and labels["spiky"]=="Cut Crystal"
+    assert labels["aura"]==("Mist Hue" if embedded else "Aura")
+    assert labels["crimson_mist"]==("Ember Cloud" if embedded else "Crimson Mist")
 
 
 def test_generated_props_are_small_and_outside_class_paths(tmp_path):
@@ -961,7 +980,7 @@ def test_generate_post_normalizes_wrapped_replies_before_validation(tmp_path, mo
     levels[1]["controls"] = {"labels": {"begin": "Start the second survey"}}
     response = {"game": {"ui": {"theme": {"guide": "Wildlife guide"}}, "levels": levels}}
     client = Mock(model="test")
-    client.complete.side_effect = ["{}"]*(attempt-1) + [json.dumps(response)]
+    client.complete.side_effect = ['{"archetype":"invalid"}']*(attempt-1) + [json.dumps(response)]
     monkeypatch.setattr(server, "ROOT", tmp_path)
     monkeypatch.setattr(server, "LLMClient", lambda: client)
     body = json.dumps({"game": game, "topic": "Wildlife", "theme": "Wildlife reserve"}).encode()
@@ -990,18 +1009,8 @@ def test_generate_post_normalizes_wrapped_replies_before_validation(tmp_path, mo
 
 
 @pytest.mark.parametrize("suffix", [" · reactor-core", " space-station architecture"])
-def test_custom_background_prompt_omits_space_layout_suffixes(tmp_path, monkeypatch, suffix):
-    monkeypatch.setenv("RETRODIFFUSION_API_KEY", "test")
-    send = Mock(side_effect=lambda req, timeout: BytesIO(json.dumps(
-        {"base64_images": [base64.b64encode(PNG).decode()]}).encode()))
-    monkeypatch.setattr("generator.image_client.urlopen", send)
-    game = "Feature-Classifier"
-    cfg = cli.tier_default(ARCADE/game/"source", 2)
-    cfg["theme"]["environment"]["setting_name"] = "Wildlife reserve" + suffix
-    cli.attach_sprites(cfg, None, ARCADE/game/"source", game, 2, tmp_path, "wildlife")
-    prompt = json.loads(send.call_args.args[0].data)["prompt"]
-    assert "Wildlife reserve" in prompt
-    assert not any(text in prompt for text in ("space-station", "reactor-core", "reactor core"))
+def test_custom_environment_name_omits_space_layout_suffixes(suffix):
+    assert cli.environment_name("Wildlife reserve" + suffix) == "Wildlife reserve"
 
 
 def test_retro_logs_complete_json_error_with_http_status(tmp_path, monkeypatch, caplog):
@@ -1033,9 +1042,9 @@ def test_lawn_traits_drive_gameplay_labels_and_distinct_art_across_tiers(tmp_pat
         cfg = json.loads(path.read_text())
         labels = cfg["theme"]["featureLabels"]
         assert [labels[k] for k in ("round","spiky","green","red")] == [
-            "Leafy green stems","Tattered suits","Terracotta flowerpot","Yellow sun-orb"]
+            "Leafy Green Stems","Tattered Suits","Terracotta Flowerpot","Yellow Sun Orb"]
         if tier > 1:
-            assert labels["fast"] == "Metal watering can" and "beacon" not in labels["slow"].lower()
+            assert labels["fast"] == "Metal Watering Can" and "beacon" not in labels["slow"].lower()
         prompts = [cli.character_prompt(cfg, i, "Garden Plants versus Lawn Zombies") for i in range(2)]
         assert "zombie" not in prompts[0].lower() and "plant" not in prompts[1].lower()
         assert labels["round"] in prompts[0] and labels["spiky"] in prompts[1]
@@ -1065,9 +1074,9 @@ def test_generic_model_specs_cannot_displace_concrete_labels(tmp_path):
         path = generate(text,"Feature-Classifier","Trait classification","Reef",tier,previous=first,**opts)
         first = first or path
         theme = json.loads(path.read_text())["theme"]
-        assert all(theme["featureLabels"][k] == v for k,v in labels.items())
-        assert theme["trueFeature"] == {"name":labels["core"],"values":[labels["round"],labels["spiky"]]}
-        assert theme["spuriousFeatures"] == [{"name":labels["aura"],"values":[labels["green"],labels["red"]]}]
+        assert all(theme["featureLabels"][k] == v.title() for k,v in labels.items())
+        assert theme["trueFeature"] == {"name":labels["core"].title(),"values":[labels["round"].title(),labels["spiky"].title()]}
+        assert theme["spuriousFeatures"] == [{"name":labels["aura"].title(),"values":[labels["green"].title(),labels["red"].title()]}]
 
 def test_named_prompt_cues_survive_a_template_only_bundle(tmp_path):
     text=Mock(model="test")
@@ -1081,7 +1090,7 @@ def test_named_prompt_cues_survive_a_template_only_bundle(tmp_path):
         first=first or path
         labels=json.loads(path.read_text())["theme"]["featureLabels"]
         assert [labels[k] for k in ("core","round","spiky","aura","green","red")]==[
-            "Body structure","Pulsing translucent bell","Metallic seams","Reef company","Cyan coral glow","Remora followers"]
+            "Body Structure","Pulsing Translucent Bell","Metallic Seams","Reef Company","Cyan Coral Glow","Remora Followers"]
 
 @pytest.mark.parametrize("setting,expected", [
     ("Midnight precinct", ("rain","sun_rays","noir_concrete","noir_serif","noir_brass")),
@@ -1102,11 +1111,11 @@ def test_classifier_visual_bundle(tmp_path, setting, expected):
         config=json.loads(path.read_text())
         env,title=config["environment"],config["titleScreen"]
         assert (env["weather"]["type"],env["particles"]["type"],env["platform"]["material"],title["fontStyle"],title["artStyle"])==expected
-        assert title["catchyTitle"]==setting.upper() and title["divisionBadge"]=="SURVEY TEAM"
-        assert env["weather"]["angle"]==-21 and env["platform"]["bayRightAccent"]=="#aa9933"
+        assert title["catchyTitle"]==setting.title() and title["divisionBadge"]=="SURVEY TEAM"
+        assert env["weather"]["angle"]==(-21 if level==1 else -13) and env["platform"]["bayRightAccent"]=="#aa9933"
     client.complete.assert_called_once()
 
-def test_compact_classifier_labels_and_perimeter_backdrop(tmp_path):
+def test_compact_classifier_labels(tmp_path):
     cfg = default("Feature-Classifier")
     cfg["theme"]["trueFeature"] = {"name":"Spore Pulse (stable cue)", "values":["Gear Seam, visible at night","Moss Tag — class marker"]}
     cfg["theme"]["spuriousFeatures"] = [{"name":"Amber Pollen that follows visitors","values":["Gold flecks","Blue motes"]}]
@@ -1115,8 +1124,7 @@ def test_compact_classifier_labels_and_perimeter_backdrop(tmp_path):
     assert theme["trueFeature"]=={"name":"Spore Pulse","values":["Gear Seam","Moss Tag"]}
     assert theme["spuriousFeatures"][0]["name"]=="Amber Pollen"
     assert [theme["featureLabels"][k] for k in ("core","round","spiky","aura")]==["Spore Pulse","Gear Seam","Moss Tag","Amber Pollen"]
-    prompt=cli.classifier_backdrop("Glasshouse",theme["environment"],"Dome Survey")
-    assert all(s in prompt for s in ("Glasshouse","room shell","top, left and right edges","empty lower-middle floor","No central furniture"))
+
 
 
 @pytest.mark.parametrize("bundled", [False, True])
@@ -1132,7 +1140,7 @@ def test_empty_generation_uses_valid_theme_fallback(tmp_path, monkeypatch, bundl
                     raise_on_failure=True)
     config = json.loads(path.read_text())
     assert config["environment"]["weather"]["type"] == "snow"
-    assert config["theme"]["featureLabels"]["green"] == "Amber pollen"
+    assert config["theme"]["featureLabels"]["green"] == "Amber Pollen"
     assert "fallback_reason" in json.loads(path.with_suffix(".meta.json").read_text())
     assert client.complete.call_count == 3
     assert [call.args for call in pause.call_args_list] == [(1.5,), (3.,)]
@@ -1142,7 +1150,7 @@ def test_empty_generation_retries_then_uses_gateway_config(tmp_path, monkeypatch
     monkeypatch.setattr(cli, "sleep", Mock())
     cfg = default("Feature-Classifier")
     path, record, client = run(tmp_path, ["", json.dumps(cfg)])
-    assert json.loads(path.read_text())["theme"]["title"] == cfg["theme"]["title"]
+    assert json.loads(path.read_text())["theme"]["title"] == "Orbital Station Core"
     assert record["attempts"] == client.complete.call_count == 2
     assert record["failure_categories"] == ["json_parse_error"]
 
@@ -1172,7 +1180,7 @@ def test_gateway_retries_empty_or_rate_limited_completion(monkeypatch, status):
 def test_open_scenery_assets_validate_and_reuse_pixellab_cache(tmp_path,monkeypatch):
     source=ARCADE/"Feature-Classifier/source"
     cfg=cli.tier_default(source,2)
-    cli.classifier_presentation(cfg,"Glasshouse",None)
+    cli.world_presentation(cfg,"Glasshouse",None)
     env=cfg["theme"]["environment"]
     env.update(floor_style="cobblestone",props=["brass_valves",{"name":"glowing_mushrooms","primaryColor":"#996633"}])
     cfg["environment"]["platform"].update(material={"name":"luminous_basalt","pattern":"pavers"},groutColor="#223322")
@@ -1182,6 +1190,7 @@ def test_open_scenery_assets_validate_and_reuse_pixellab_cache(tmp_path,monkeypa
     world["structures"]["checkpoint"].update(name="sampling_dais",visualPrompt="Glass sampling dais")
     world["hazards"]=[dict(name="misting_vent",dx=.5,dy=-.5)]
     assert cli.validate(source,"Feature-Classifier",cfg,2) is None
+    monkeypatch.setenv("USE_PIXELLAB", "true")
     monkeypatch.setenv("PIXELLAB_API_KEY","test")
     monkeypatch.setenv("IMAGE_PROVIDER","pixellab")
     scenery=[]
@@ -1197,19 +1206,426 @@ def test_open_scenery_assets_validate_and_reuse_pixellab_cache(tmp_path,monkeypa
         directory=tmp_path/run
         cli.attach_sprites(level,None,source,"Feature-Classifier",2,directory,"sample")
         assets=[item["sprite"] for item in cli.scenery_items(level) if "sprite" in item]
-        assert len(assets)==5 and all((directory/path).is_file() for path in assets)
-    assert len(scenery)==5 and any("Moss-lined stone planters" in prompt for prompt in scenery)
+        assert len(assets)==4 and all((directory/path).is_file() for path in assets)
+    assert len(scenery)==4 and any("Moss-lined stone planters" in prompt for prompt in scenery)
 
 
 def test_sorter_bundle_preserves_authored_conduit_labels(tmp_path):
     client=Mock(model="test")
     client.complete.return_value=json.dumps({"level1":{"theme":{"title":"Reef relay","emitterLabel":"Tide mast",
-        "coreALabel":"Coral bass","coreBLabel":"Tide treble","sinkLabel":"Silt bed","lowColor":"#55aaee"}}})
+        "coreALabel":"Coral bass","coreBLabel":"Tide treble","sinkLabel":"Silt bed","lowColor":"#55aaee"}},
+        "level3":{"theme":{"coreBLabel":"Unexpected rename"}}})
     args=client,"Signal-Sorter","Signal routing","Coral reef"
     options=dict(root=tmp_path,log=tmp_path/"log",bundle={},raise_on_failure=True)
     first=generate(*args,1,**options)
-    for path in [first,generate(*args,2,previous=first,**options)]:
+    for path in [first,generate(*args,2,previous=first,**options),generate(*args,3,previous=first,**options)]:
         config=json.loads(path.read_text())
-        assert config["theme"]["coreBLabel"]=="Tide treble" and config["theme"]["lowColor"]=="#55aaee"
+        assert config["theme"]["coreBLabel"]=="Tide Treble" and config["theme"]["lowColor"]=="#55aaee"
         assert config["environment"]["weather"]["type"]=="bubbles"
-        assert config["titleScreen"]["catchyTitle"]=="REEF RELAY"
+        assert config["titleScreen"]["catchyTitle"]=="Reef Relay"
+
+
+@pytest.mark.parametrize("revision_tier", [None, 2])
+def test_offline_sorter_honors_prompt_and_keeps_identity_across_tiers(tmp_path, monkeypatch, revision_tier):
+    client = Mock(model="FreeLLMAPI")
+    client.complete.side_effect = ["", "  ", ""]
+    monkeypatch.setattr(cli, "sleep", Mock())
+    send = Mock(side_effect=AssertionError("Unexpected image request"))
+    monkeypatch.setattr("generator.image_client.urlopen", send)
+    prompt = ('Create a game titled “Frequency Junction” at a snowy mountain relay. '
+              'Route low signals to Alpha Core, high to Beta Core and interference to Static Ground Sink.')
+    game = "Signal-Sorter"
+    opts = dict(bundle={}, root=tmp_path, log=tmp_path/"log", raise_on_failure=True)
+    level = revision_tier or 1
+    revision = cli.tier_default(ARCADE/game/"source", level) if revision_tier else None
+    setting = revision["theme"]["title"] if revision else prompt
+    path = generate(client, game, "Signal routing", setting, level, revision=revision,
+                    instruction=prompt if revision else None, **opts)
+    for output in [path, generate(client, game, "Signal routing", setting, 3, previous=path, **opts)]:
+        config = json.loads(output.read_text())
+        theme, env = config["theme"], config["environment"]
+        assert theme["title"] == config["titleScreen"]["catchyTitle"] == "Frequency Junction"
+        assert (env["sceneType"], env["platform"]["pattern"]) == ("alpine_night", "grate")
+        assert set(env["palette"]) == {"skyTop", "skyBottom", "horizonPrimary", "horizonSecondary", "accentGlow"}
+        assert [theme[key] for key in ("coreALabel", "coreBLabel", "sinkLabel")] == ["Alpha Core", "Beta Core", "Static Ground Sink"]
+        assert "Dockside Sample Intake" not in json.dumps(config) and "Space Lab" not in json.dumps(config)
+        if revision and output == path:
+            assert config["mechanics"] == revision["mechanics"]
+    assert client.complete.call_count == 3
+    send.assert_not_called()
+
+
+@pytest.mark.parametrize("setting,scene,pattern", [
+    ("a botanical glasshouse", "conservatory", "pavers"),
+    ("a noir detective bureau", "noir_street", "cobble"),
+    ("an abyssal ocean station", "abyssal_reef", "tiles"),
+    ("an orbital station", "space_observatory", "grate"),
+    ("a custom workshop", "industrial_lab", "tiles"),
+])
+def test_offline_classifier_preserves_class_names(tmp_path, monkeypatch, setting, scene, pattern):
+    monkeypatch.setattr(cli, "sleep", Mock())
+    client = Mock(model="FreeLLMAPI")
+    client.complete.side_effect = [""] * 3
+    prompt = f'Game title: Verdant Vault. Set it in {setting}. Classify Luminous Fern and Clockwork Mimic.'
+    path = generate(client, "Feature-Classifier", "Visual cues", prompt, 1, root=tmp_path, log=tmp_path/"log")
+    config = json.loads(path.read_text())
+    theme, env = config["theme"], config["environment"]
+    assert theme["title"] == "Verdant Vault"
+    assert theme["options"] == [theme["class0"]["name"], theme["class1"]["name"]] == ["Luminous Fern", "Clockwork Mimic"]
+    assert (env["sceneType"], env["platform"]["pattern"]) == (scene, pattern)
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_pixellab_disabled_or_depleted_saves_clean_levels(tmp_path, monkeypatch, enabled, capsys, caplog):
+    monkeypatch.setenv("PIXELLAB_API_KEY", "depleted")
+    monkeypatch.setenv("IMAGE_PROVIDER", "pixellab")
+    if enabled:
+        monkeypatch.setenv("USE_PIXELLAB", "true")
+    def depleted(request, timeout):
+        raise HTTPError(request.full_url, 402, "Payment Required", {}, BytesIO(b"no credits"))
+    send = Mock(side_effect=depleted)
+    monkeypatch.setattr("generator.image_client.urlopen", send)
+    for game in ARCHETYPES:
+        config = default(game)
+        config["theme"]["environment"]["props"] = [{"name":"relay", "sprite":"assets/missing.png"}, "crates"]
+        client = Mock(model="test")
+        client.complete.return_value = json.dumps(config)
+        path = generate(client, game, "Activity", "Alpine relay", 1, generate_sprites=True,
+                        root=tmp_path, log=tmp_path/"log", raise_on_failure=True)
+        level = json.loads(path.read_text())
+        assert level["environment"]["sceneType"] == "alpine_night"
+        assert ".png" not in path.read_text()
+        meta = json.loads(path.with_suffix(".meta.json").read_text())
+        assert set(meta["asset_providers"].values()) == {"procedural"} and "sprite_error" not in meta
+    assert send.call_count == int(enabled)
+    logs = capsys.readouterr()
+    assert "402" not in logs.err + caplog.text
+
+
+def test_local_names_support_explicit_fields_and_concise_custom_titles():
+    config = default("Signal-Sorter")
+    cli.apply_local_prompt(config, 'Set it in a clockwork pottery studio. Core A: "Bass Junction". '
+                           'Core B: "Extremely Long Resonance Terminal". Sink: "Drain".', None, "")
+    theme = config["theme"]
+    assert theme["title"] == "Clockwork Pottery Studio Relay"
+    assert [theme[k] for k in ("coreALabel","coreBLabel","sinkLabel")] == ["Bass Junction","Extremely Long","Drain"]
+    assert cli.prompt_classes("Class 1: Luminous Fern. Class 2: Clockwork Mimic.") == ["Luminous Fern","Clockwork Mimic"]
+
+
+def test_credit_exhaustion_on_first_prop_keeps_character_images(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("USE_PIXELLAB", "true")
+    monkeypatch.setenv("IMAGE_PROVIDER", "pixellab")
+    monkeypatch.setenv("PIXELLAB_API_KEY", "prop-budget")
+    def respond(request, timeout):
+        if "isometric pixel art" in json.loads(request.data)["description"]:
+            raise HTTPError(request.full_url, 402, "Payment Required", {}, BytesIO())
+        return image_response({"base64":base64.b64encode(PNG).decode()})
+    send = Mock(side_effect=respond)
+    monkeypatch.setattr("generator.image_client.urlopen", send)
+    cfg = default("Feature-Classifier")
+    cfg["theme"]["environment"]["props"] = ["fern canopy", "bronze taps"]
+    text = Mock(model="test")
+    text.complete.return_value = json.dumps(cfg)
+    path = generate(text, "Feature-Classifier", "Classification", "Glasshouse", 1,
+                    generate_sprites=True, root=tmp_path, log=tmp_path/"log", raise_on_failure=True)
+    level = json.loads(path.read_text())
+    assert send.call_count == 3
+    assert all((path.parent/level["theme"][key]).is_file() for key in ("class0Sprite","class1Sprite"))
+    assert all("sprite" not in item for item in cli.scenery_items(level))
+    assert level["environment"]["sceneType"] == "conservatory"
+    assert "sprite_error" not in json.loads(path.with_suffix(".meta.json").read_text())
+    assert "402" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("game,domain,names", [
+    ("Signal-Sorter", 'Core A: "Frost Core". Core B: "Glacier Core".', ["Frost Core", "Glacier Core"]),
+    ("Feature-Classifier", "Classes: Alpine Fern and Frost Mimic.", ["Alpine Fern", "Frost Mimic"]),
+    ("Alert-Dial", 'Outcomes: "Quiet Ridge" and "Avalanche".', ["Quiet Ridge", "Avalanche"]),
+    ("Claim-Inspector", "Verdicts: Confirmed, Refuted, Unverified.", ["Confirmed", "Refuted", "Unverified"]),
+    ("Search-Desk", "Documents: Field Log, Weather Map, Trail Record, Ridge Memo.", ["Field Log", "Weather Map", "Trail Record", "Ridge Memo"]),
+    ("Reward-Workshop", "Routes: Camp, Traverse, Return.", ["Camp", "Traverse", "Return"]),
+    ("Neighborhood-Vote", "Groups: Climbers and Rangers.", ["Climbers", "Rangers"]),
+])
+def test_empty_gateway_keeps_domain_identity_and_mechanics_without_images(tmp_path, monkeypatch, capsys, game, domain, names):
+    client = Mock(model="FreeLLMAPI")
+    client.complete.side_effect = ["", "  ", ""]
+    monkeypatch.setattr(cli, "sleep", Mock())
+    monkeypatch.setenv("PIXELLAB_API_KEY", "empty-account")
+    send = Mock(side_effect=AssertionError("Default generation contacted an image provider"))
+    monkeypatch.setattr("generator.image_client.urlopen", send)
+    prompt = 'Game title: "Summit Watch". Set it in an alpine station with a circuit deck. ' + domain
+    opts = dict(bundle={}, root=tmp_path, log=tmp_path/"log", raise_on_failure=True)
+    first = generate(client, game, "Training", prompt, 1, **opts)
+    for level, path in enumerate([first, generate(client, game, "Training", prompt, 2, previous=first, **opts)], 1):
+        result = json.loads(path.read_text())
+        theme, env = result["theme"], result["environment"]
+        assert theme["title"] == result["titleScreen"]["catchyTitle"] == "Summit Watch"
+        assert (env["sceneType"], env["platform"]["pattern"]) == ("alpine_night", "circuit")
+        if game == "Signal-Sorter":
+            labels = [theme["coreALabel"], theme["coreBLabel"]]
+        elif game == "Neighborhood-Vote":
+            labels = list(theme["classLabels"].values())
+        else:
+            labels = [value.partition(" — ")[0] for value in theme["options"]]
+        assert labels[:len(names)] == names
+        assert cli.validate(ARCADE/game/"source", game, result, level) is None
+        if game not in ("Feature-Classifier", "Signal-Sorter") and level == 1:
+            field, counts = cli.KNOBS[game]
+            assert len(result["mechanics"][field]) == counts[0]
+            assert theme["tutorial"] != default(game)["theme"]["tutorial"]
+            assert any(term in theme["tutorial"] for term in [theme["environment"]["setting_name"], *names])
+        assert "Space Lab" not in path.read_text() and ".png" not in path.read_text()
+        assert set(json.loads(path.with_suffix(".meta.json").read_text())["asset_providers"].values()) == {"procedural"}
+    assert client.complete.call_count == 3
+    send.assert_not_called()
+    assert "402" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("game", ARCHETYPES)
+@pytest.mark.parametrize("bundled", [False, True])
+def test_schema_metadata_and_missing_sections_normalize_before_first_validation(tmp_path, game, bundled):
+    request = 'Set it in a marbling atelier. Title: "Ink Study". Use a planks deck.'
+    partial = {"$ref": "urn:untrusted", "theme": ["invalid"] if bundled else None,
+               "mechanics": {"$ref": "#/$defs/mechanics"}, "titleScreen": None,
+               "environment": {"$schema": "bad", "weather": {"type": {"$ref": "bad"}},
+                               "platform": {"material": {"name": "marbled wood", "$defs": {"x": {}}}}}}
+    if bundled:
+        reply = {"game": {"levels": [partial], "$comment": "schema wrapper"}}
+    else:
+        del partial["theme"]
+        del partial["mechanics"]
+        reply = partial
+    client = Mock(model="test")
+    client.complete.return_value = json.dumps(reply)
+    path = generate(client, game, "Material study", request, 1, root=tmp_path, log=tmp_path/"log",
+                    bundle={} if bundled else None, raise_on_failure=True)
+    cfg = json.loads(path.read_text())
+    assert client.complete.call_count == 1
+    assert not any(key in path.read_text() for key in ('"$ref"', '"$defs"', '"$schema"'))
+    assert cfg["theme"]["title"] == cfg["titleScreen"]["catchyTitle"] == "Ink Study"
+    assert cfg["levels"] == [1] and isinstance(cfg["mechanics"], dict)
+    assert cfg["environment"]["platform"]["material"]["name"] == "marbled wood"
+    assert cli.validate(ARCADE/game/"source", game, cfg, 1) is None
+
+
+def test_missing_mechanics_take_explicit_prompt_parameters(tmp_path):
+    client = Mock(model="test")
+    client.complete.return_value = '{"$ref":"do-not-resolve"}'
+    cfg = json.loads(generate(client, "Neighborhood-Vote", "Distance",
+                              'Set it in a marbling atelier. Groups: Ink and Wax. Target: 32. k: 1.',
+                              2, root=tmp_path, log=tmp_path/"log").read_text())
+    assert cfg["mechanics"]["target"] == 32
+    assert cfg["mechanics"]["k"] == 1
+    assert list(cfg["theme"]["classLabels"].values()) == ["Ink", "Wax"]
+    assert cfg["environment"]["fixtures"] == {"checkpoint": "survey", "choice": "neighbor"}
+
+
+@pytest.mark.parametrize("game", ARCHETYPES)
+def test_gateway_fallback_builds_clean_distinct_three_stage_campaign(tmp_path, game):
+    from generator.llm_client import GatewayTimeout
+    text = '''Game Title: -- "Silver / Canopy" (prototype) --
+## Classes:
+- "Silver Fern" (native)
+- "Clockwork Moth" (visitor)
+## Causal Traits:
+Silver Fern: -- "Veined Leaves" (stable) --
+Clockwork Moth: -- "Brass Wings" (stable) --
+## Spurious Shortcuts:
+Aura: "Amber Glow" / "Copper Dust" (unreliable)
+## Environment:
+A misty conservatory.'''
+    client = Mock(model="test")
+    client.complete.side_effect = GatewayTimeout("timeout")
+    opts = dict(root=tmp_path, log=tmp_path/"log", bundle={}, raise_on_failure=True)
+    first = None
+    stages = []
+    for tier in (1,2,3):
+        path = generate(client, game, "Observation", text, tier, previous=first, **opts)
+        first = first or path
+        cfg = json.loads(path.read_text())
+        stages.append(cfg)
+        t, env = cfg["theme"], cfg["environment"]
+        assert t["title"] == cfg["titleScreen"]["catchyTitle"] == "Silver Canopy"
+        assert cfg["archetype"] in cli.FLOOR_PLANS
+        assert cli.validate(ARCADE/game/"source",game,cfg,tier) is None
+        labels = [t["title"], *t.get("featureLabels",{}).values(), *t.get("classLabels",{}).values(),
+                  *(v.partition(" — ")[0] for v in t.get("options",[])),
+                  *(v for k,v in t.items() if k in ("emitterLabel","coreALabel","coreBLabel","sinkLabel"))]
+        assert all(1 <= len(v.split()) <= 3 and v==v.title() for v in labels)
+        assert all(not any(ch in v for ch in '"()/') and v not in ("Classes","Causal Traits","Spurious Shortcuts","Environment") for v in labels)
+        assert all("category" in spec and "silhouette" in spec for spec in env["entities"])
+        if game == "Feature-Classifier":
+            assert t["options"] == ["Silver Fern","Clockwork Moth"]
+            assert [t["featureLabels"][k] for k in ("round","spiky","green","red")]==["Veined Leaves","Brass Wings","Amber Glow","Copper Dust"]
+    assert client.complete.call_count == 1
+    for key in ("anchors","palette","weather"):
+        assert len({json.dumps(cfg["environment"][key],sort_keys=True) for cfg in stages}) == 3
+    first_m,_,third_m = [cfg["mechanics"] for cfg in stages]
+    assert {"classifier":lambda:third_m["training_pool"]["bias_strength"] != first_m["training_pool"]["bias_strength"],
+            "sorter":lambda:third_m["pace"] > first_m["pace"],
+            "threshold":lambda:third_m["falseAlarmCost"] != first_m["falseAlarmCost"],
+            "audit":lambda:"correction" in stages[2]["theme"]["sources"][-1] and len(set(third_m["answers"]))>1,
+            "retrieval":lambda:"final step back" in stages[2]["theme"]["hint"] and "step 4" in stages[2]["theme"]["options"][third_m["order"][0]],
+            "reward":lambda:third_m["goal"] != first_m["goal"],
+            "neighbors":lambda:third_m["k"] > first_m["k"]}[stages[2]["archetype"]]()
+
+
+def test_starting_at_night_preserves_authored_geometry_and_daylight(tmp_path):
+    client = Mock(model="test")
+    environment = {"anchors": {"entry": [.61, .24]}, "palette": {"skyTop": "#667788"},
+                   "weather": {"intensity": .6, "angle": 17}}
+    client.complete.return_value = json.dumps({"level3": {"environment": environment}})
+    opts = dict(root=tmp_path, log=tmp_path/"log", bundle={}, raise_on_failure=True)
+    night = generate(client, "Neighborhood-Vote", "Distance", "Mountain observatory", 3, **opts)
+    day = generate(client, "Neighborhood-Vote", "Distance", "Mountain observatory", 1, previous=night, **opts)
+    dark, light = [json.loads(p.read_text())["environment"] for p in (night, day)]
+    assert light["anchors"]["entry"] == dark["anchors"]["entry"] == [.61, .24]
+    assert light["anchors"]["checkpoint"] != dark["anchors"]["checkpoint"]
+    assert dark["palette"]["skyTop"] != light["palette"]["skyTop"] == "#667788"
+    assert light["weather"]["angle"] == 17
+    assert light["weather"]["intensity"] == pytest.approx(.6 * .42)
+
+
+def test_quoted_class_names_keep_internal_separators_together():
+    assert cli.prompt_classes('Classes: -- "Ink / Wax" (mixed) -- / “Salt and Pepper”') == [
+        "Ink Wax", "Salt And Pepper"]
+
+
+@pytest.mark.parametrize("game", ARCHETYPES)
+def test_gateway_display_copy_is_clean_without_changing_scoring_ids(tmp_path, game):
+    cfg = default(game)
+    t = cfg["theme"]
+    t["title"] = '-- "silver / canopy" (concept) --'
+    if t.get("options"):
+        t["options"][0] = '- "amber / wing" (prototype) -' + (" — Keep this evidence." if cfg["archetype"]=="retrieval" else "")
+    if t.get("featureLabels"):
+        t["featureLabels"]["round"] = '- "curved / rim" (true) -'
+    if t.get("classLabels"):
+        t["classLabels"][next(iter(t["classLabels"]))] = '- "amber / wing" (prototype) -'
+    if cfg["archetype"]=="sorter":
+        t["coreALabel"] = '- "amber / wing" (prototype) -'
+    path, result, _ = run(tmp_path,[json.dumps(cfg)],game)
+    saved = json.loads(path.read_text())
+    assert result["first_pass_success"] and saved["theme"]["title"]=="Silver Canopy"
+    assert saved["mechanics"]==cfg["mechanics"]
+    names = [*saved["theme"].get("options",[]), *saved["theme"].get("classLabels",{}).values(), saved["theme"].get("coreALabel","")]
+    assert any(n.partition(" — ")[0]=="Amber Wing" for n in names)
+    if cfg["archetype"]=="classifier":
+        assert saved["theme"]["featureLabels"]["round"]=="Curved Rim"
+    if cfg["archetype"]=="retrieval":
+        assert "Keep this evidence." in names[0]
+
+
+@pytest.mark.parametrize("game", ARCHETYPES)
+@pytest.mark.parametrize("revision", [False, True])
+def test_all_tiers_normalize_custom_cues_before_schema_validation(tmp_path, game, revision):
+    from jsonschema import Draft202012Validator
+    from generator.schemas import level_schema
+
+    source = ARCADE / game / "source"
+    schema = Draft202012Validator(level_schema(source))
+    client = Mock(model="test")
+    entries = {}
+    for n in (1, 2, 3):
+        entry = {
+            "material": {"name": f"Slate {n}", "providerAnnotation": "discard"},
+            "traits": {"ash_spark": {"values": ["dim", "bright"]}},
+            "mechanics": {"signals": {"custom_tempo": [1, n]}},
+            "environment": {"pulse": f"rhythm {n}", "weather": {"pulse": 2}},
+            "entities": [{"attributes": {"texture": "smooth"}, "ash_spark": n, "pulse": False,
+                          "editorNote": "discard"}],
+            "titleScreen": {"editorNote": "discard"},
+        }
+        if n == 3:
+            entry["environment"].update(platform={"material": "brushed metal"})
+        entries[f"level{n}"] = entry
+    client.complete.return_value = json.dumps({"material":"shared slate","attributes":{"grain":"fine"}, **entries})
+    opts = dict(root=tmp_path, log=tmp_path/"log", bundle={}, raise_on_failure=True)
+    start = 2 if revision else 1
+    order = [start, *(n for n in (1, 2, 3) if n != start)]
+    anchor = None
+    for n in order:
+        original = cli.tier_default(source, n) if revision and not anchor else None
+        path = generate(client, game, "Materials", "Signal survey", n, previous=anchor,
+                        revision=original, instruction="Add slate" if original else None, **opts)
+        anchor = anchor or path
+        cfg = json.loads(path.read_text())
+        schema.validate(cfg)
+        assert json.loads(path.with_suffix(".meta.json").read_text())["attempts"] == 1
+        assert "editorNote" not in path.read_text() and "providerAnnotation" not in path.read_text()
+        assert cfg["theme"]["features"] == {"grain":"fine", "ash_spark": {"values": ["dim", "bright"]},
+                                            "custom_tempo": [1, n], "pulse": f"rhythm {n}"}
+        assert cfg["environment"]["entities"][0]["features"] == {"texture":"smooth", "ash_spark":n, "pulse":False}
+        platform = cfg["environment"]["platform"]
+        assert platform["material"] == ("brushed metal" if n == 3 else {"name": f"Slate {n}"})
+        assert cfg["environment"]["weather"]["pulseHz"] == 2
+    client.complete.assert_called_once()
+
+
+@pytest.mark.parametrize("game", ARCHETYPES)
+def test_invalid_upper_tiers_use_local_progression_and_finish_bundle(tmp_path, game):
+    client = Mock(model="test")
+    invalid = {"titleScreen": {"fontStyle": "unavailable"}}
+    client.complete.return_value = json.dumps({"level1": {"theme":{"title":"Amber Watch"}},
+                                              "level2":invalid,"level3":invalid})
+    opts = dict(root=tmp_path, log=tmp_path/"log", bundle={}, raise_on_failure=True)
+    args = client, game, "Evidence", "Amber Watch"
+    first = generate(*args, 1, **opts)
+    for tier in (2, 3):
+        path = generate(*args, tier, previous=first, **opts)
+        meta = json.loads(path.with_suffix(".meta.json").read_text())
+        assert "failed validation" in meta["fallback_reason"]
+        cfg = json.loads(path.read_text())
+        assert cfg["theme"]["title"] == "Amber Watch"
+        assert cli.validate(ARCADE/game/"source", game, cfg, tier) is None
+        assert cfg["mechanics"] != json.loads(first.read_text())["mechanics"]
+    client.complete.assert_called_once()
+
+
+@pytest.mark.parametrize("tier", [2, 3])
+def test_classifier_keyed_features_keep_their_scoring_ids_and_per_entity_attributes(tmp_path, tier):
+    game = "Feature-Classifier"
+    cfg = cli.tier_default(ARCADE/game/"source", tier)
+    # Both a global presentation map and a gameplay feature named pulse are valid.
+    cfg = json.loads(json.dumps(cfg).replace('"pulse"', '"cadence"').replace('"aura"', '"pulse"'))
+    cfg["features"] = {"ash_spark": "red"}
+    cfg["mechanics"]["features"] = {f["name"]: {k:v for k,v in f.items() if k != "name"}
+                                      for f in cfg["mechanics"]["features"]}
+    for case in cfg["mechanics"]["curveballs"]:
+        case["pulse"] = case["item"].pop("pulse")
+        case["item"]["ash_spark"] = "bright"
+    cfg["theme"]["environment"]["material"] = "slate"
+    cfg["theme"]["class0"] = {"name":cfg["theme"]["options"][0],"traits":{"ash_spark":"dim"},"pulse":"slow"}
+    path, record, _ = run(tmp_path,[json.dumps(cfg)],game,tier)
+    saved = json.loads(path.read_text())
+    assert record["first_pass_success"]
+    assert saved["environment"]["platform"]["material"] == "slate"
+    assert saved["theme"]["features"] == {"ash_spark":"red"}
+    assert saved["theme"]["class0"]["features"] == {"ash_spark":"dim","pulse":"slow"}
+    assert any(f["name"] == "pulse" and f["role"] == "spurious" for f in saved["mechanics"]["features"])
+    for case, authored in zip(saved["mechanics"]["curveballs"], cfg["mechanics"]["curveballs"]):
+        assert case["item"]["pulse"] == authored["pulse"] and "pulse" not in case
+        assert case["features"] == {"ash_spark": "bright"}
+
+
+def test_rejected_upper_anchor_physics_does_not_poison_sibling_tiers(tmp_path):
+    client = Mock(model="test")
+    client.complete.return_value = json.dumps({"level2":{"world_physics":{"surface":{"drag":"invalid"}}}})
+    args = client,"Search-Desk","Sequence","Stone archive"
+    opts = dict(root=tmp_path, log=tmp_path/"log", bundle={}, raise_on_failure=True)
+    second = generate(*args,2,**opts)
+    for tier in (1,3):
+        path = generate(*args,tier,previous=second,**opts)
+        assert cli.validate(ARCADE/"Search-Desk"/"source", "Search-Desk", json.loads(path.read_text()), tier) is None
+    client.complete.assert_called_once()
+
+
+@pytest.mark.parametrize("game,architecture", [("Feature-Classifier","specimen_bay"), ("Signal-Sorter","relay_array")])
+def test_campaign_architecture_and_retired_vent_data(tmp_path, game, architecture):
+    cfg = default(game)
+    cfg["world_physics"]["hazards"] = [{"name":"floor vent","dx":0,"dy":1}]
+    path, record, _ = run(tmp_path,[json.dumps(cfg)],game)
+    saved = json.loads(path.read_text())
+    assert record["first_pass_success"]
+    assert "hazards" not in saved["world_physics"]
+    assert saved["environment"]["architecture"] == architecture

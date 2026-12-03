@@ -9,7 +9,9 @@ function displayTheme(config){
   return {...theme,featureLabels};
 }
 // Older saved levels describe their scenery and class identity inside theme.
+const sceneWorld = typeof module === 'undefined' ? ProceduralWorld : require('../../procedural_world');
 function classifierPresentation(config){
+  const env=sceneWorld.environment(config);
   const theme=displayTheme(config),room=theme.environment||{},palette=theme.palette||{};
   const profiles=[
     [/noir|detective|precinct|speakeasy/i,'rain','sun_rays','cobblestone','brass_trim','noir_serif','noir_brass','Investigations Bureau'],
@@ -25,7 +27,7 @@ function classifierPresentation(config){
   }
   const [,weather,particles,material,borderStyle,fontStyle,artStyle,badge]=match||
     [null,'dust','neon_glints','lab_tile','bolted_frame','pixel_arcade','industrial_steel','Research Division'];
-  const env=config.environment||{},tint=room.accent_color||theme.accent||'#8acbc8';
+  const tint=room.accent_color||theme.accent||'#8acbc8';
   return {...config,theme,environment:{...env,
     weather:{type:weather,intensity:.45,angle:12,tint,...env.weather},
     particles:{type:particles,density:.35,tint,...env.particles},
@@ -105,12 +107,12 @@ function createRound(config) {
         phase:auditResult?(success?'Audit Win':'Audit failed'):ready?'Model ready':state?.phase||'Training',
         detail:auditResult?'Model Audit · '+auditResult.accuracy+'% accuracy':state?.detail,
         accuracy:auditResult?.accuracy??state?.accuracy??100*correctLabels/(rows.length||1),
-        score:counts, teamNames:t.options, metric:'Spurious Reliance',value:spuriousReliance,spuriousReliance,note:auditResult?note:state?.note||note,
+        bayCounts:counts.slice(),score:counts, teamNames:t.options, metric:'Spurious Reliance',value:spuriousReliance,spuriousReliance,note:auditResult?note:state?.note||note,
         legend:['TRUE SIGNAL · '+labels[core],'TRAP · '+labels[shortcut.name]],
         actors:[{slot:0,badge:0,label:t.options[0],station:true},{slot:2,badge:Number(item[core]===m.class_rule.class_b_value),aura:shortcut.values.indexOf(item[shortcut.name]),art:shortcut.values.indexOf(item[shortcut.name]),label:labels[item[core]]+' / '+labels[item[shortcut.name]]},{slot:1,badge:1,label:t.options[1],station:true}],
         trace:[labels[core],labels[item[core]]],traits:Object.entries(item).map(([k,v])=>[labels[k],labels[v]]),
         subject:Object.entries(item).map(([k,v])=>labels[k]+' · '+labels[v]).join(' / '),
-        names:t.options,actions:t.options,submit:state?.submit||'Finish training first', training:!test,
+        checkpointLabel:"SCAN",names:t.options,actions:t.options,submit:state?.submit||'Finish training first', training:!test,
         lanes:t.options,
         target:test?'field-'+state.completed:rows.length};
     },

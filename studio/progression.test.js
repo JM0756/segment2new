@@ -30,8 +30,8 @@ async function mountStudio(){
   const intervals=new Map();
   function element(){return {
     value:'',dataset:{},classList:{add(){},remove(){},toggle(){}},focus(){},scrollIntoView(){},addEventListener(){},
-    children:[],style:{setProperty(){}},contentWindow:{},
-    getContext:()=>({fillRect(){},scale(){},ellipse(){},beginPath(){},fill(){},stroke(){},save(){},restore(){},translate(){}}),toDataURL:()=>'',matches:()=>false,setAttribute(){},
+    children:[],style:{setProperty(){}},contentWindow:{},removeAttribute(key){delete this[key];},
+    getContext:()=>({createLinearGradient:()=>({addColorStop(){}}),clip(){},lineTo(){},moveTo(){},drawImage(){},fillRect(){},scale(){},ellipse(){},beginPath(){},fill(){},stroke(){},save(){},restore(){},translate(){}}),toDataURL:()=>'',matches:()=>false,setAttribute(){},
     append(...nodes){this.children.push(...nodes);},replaceChildren(...nodes){this.children=nodes;}
   };}
   const get=id=>{if(!nodes.has(id))nodes.set(id,element());return nodes.get(id);};
@@ -40,9 +40,9 @@ async function mountStudio(){
   const context=vm.createContext({document:{addEventListener:(k,f)=>listeners[k]=f,documentElement:element(),body:element(),createElement:element,getElementById:get},
     location:{origin:'http://localhost:8000'},window:{matchMedia:()=>({matches:false}),addEventListener:(k,f)=>listeners[k]=f},
     localStorage:{getItem:k=>records.get(k),setItem:(k,v)=>records.set(k,v)},
-    fetch:async()=>({ok:true,json:async()=>({items:[item],health:{model:'auto'}})}),
+    fetch:async url=>({ok:true,json:async()=>String(url).startsWith('/arcade/')?JSON.parse(fs.readFileSync(path.join(__dirname,'..',url))):({items:[item],health:{model:'auto'}})}),
     setTimeout(fn,ms){intervals.set(ms,fn);return ms;},clearTimeout(ms){intervals.delete(ms);},Option:class{},URL,URLSearchParams,crypto:require('node:crypto'),setInterval(fn,ms){intervals.set(ms,fn);return ms;},clearInterval(ms){intervals.delete(ms);}});
-  for(const file of ['../arcade/tutorial.js','../arcade/environment.js','progression.js','app.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,file),'utf8'),context);
+  for(const file of ['../arcade/tutorial.js','../arcade/environment.js','../arcade/procedural_world.js','../arcade/procedural_sprites.js','../arcade/Signal-Sorter/source/game_logic.js','../arcade/signal_board.js','../arcade/card_preview.js','progression.js','app.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,file),'utf8'),context);
   await new Promise(resolve=>setImmediate(resolve));
   return {get,context,intervals,listeners,game,levels,records,item};
 }
@@ -91,6 +91,53 @@ test('plain Enter sends and modified or composing Enter leaves the text alone',a
     get('theme').onkeydown({key:'Enter',preventDefault:()=>prevented++,...flags});
   }
   assert.deepEqual([sent,prevented],[1,1]);
+});
+
+test('fresh prompts create procedural games until the user explicitly chooses revision or raster art',async()=>{
+  const {get,context,item,game,levels}=await mountStudio();
+  const html=require('node:fs').readFileSync(require('node:path').join(__dirname,'index.html'),'utf8');
+  assert.doesNotMatch(html.match(/<input id="sprites"[^>]*>/)[0],/\bchecked\b/);
+  assert.equal(get('reviseGame').disabled,true);
+  assert.equal(get('theme').placeholder,'Describe a new game to generate...');
+  assert.equal(get('sprites').checked,false);
+
+  item.thumbnail='assets/class0.png';
+  get('catalog').children[0].onclick();
+  assert.equal(get('reviseGame').disabled,false);
+  assert.equal(get('game').disabled,false);
+  const posts=[];
+  context.fetch=async (url,options)=>{
+    if(options?.method==='POST'){
+      posts.push([url,JSON.parse(options.body)]);
+      return {ok:true,json:async()=>({ok:true,config_path:levels[1],levels,config:{theme:{title:'Result'}}})};
+    }
+    return {ok:true,json:async()=>({items:[item],health:{model:'auto'}})};
+  };
+  async function submit(text){
+    get('theme').value=text;
+    await get('composer').onsubmit({preventDefault(){}});
+    return posts.at(-1);
+  }
+  get('game').value='Alert-Dial';
+  let [url,body]=await submit('Make a tide game');
+  assert.equal(url,'/api/generate');
+  assert.equal(body.game,'Alert-Dial');assert.equal(body.sprites,false);assert.equal(body.path,undefined);
+
+  get('reviseGame').onclick();assert.equal(get('game').disabled,true);
+  get('sprites').checked=true;
+  [url,body]=await submit('Change the colors');
+  assert.equal(url,'/api/chat-refine');assert.equal(body.path,levels[1]);assert.equal(body.sprites,true);
+  assert.equal(get('sprites').checked,false);
+  assert.equal((await submit('Build something new'))[0],'/api/generate');
+
+  get('reviseGame').onclick();get('newGame').onclick();
+  assert.equal(get('game').disabled,false);
+  get('remixText').value='Edit from the arena';
+  await get('stageChat').onsubmit({preventDefault(){}});
+  assert.equal(posts.at(-1)[0],'/api/chat-refine');
+  get('back').onclick();
+  assert.equal(get('reviseGame').disabled,true);assert.equal(get('sprites').checked,false);
+  assert.equal(get('theme').placeholder,'Describe a new game to generate...');
 });
 
 test('submitting immediately replaces the hub with a user turn and cycling assistant status',async()=>{
@@ -148,30 +195,24 @@ test('Studio text tokens meet 4.5:1 against all three surfaces in each theme',()
   }
 });
 
-test('card banners keep both facing characters when background or sprite art loads',async()=>{
+test('card banners compose the shared scene and both class sprites as each image arrives',async()=>{
   const {context}=await mountStudio();
-  const vm=require('node:vm'),images=[],draws=[];
+  const vm=require('node:vm'),images=[],calls=[];
   context.Image=class {constructor(){this.naturalWidth=128;this.naturalHeight=128;images.push(this);}};
   context.location.href='http://localhost:8000/';
-  const create=context.document.createElement;
-  context.document.createElement=tag=>{
-    const el=create(tag),ctx=el.getContext();
-    ctx.drawImage=(image)=>draws.push(image);el.getContext=()=>ctx;
-    return el;
-  };
-  const art=vm.runInContext(`renderCardBanner({config:{theme:{setting:'Fallout',backgroundSprite:'assets/yard.png',
+  context.record=(slot,image)=>calls.push([slot,image]);
+  vm.runInContext(`const choice=ProceduralSprites.drawChoice;
+    ProceduralSprites.drawChoice=(ctx,x,y,s)=>{record(s.side,s.icon);choice(ctx,x,y,s);}`,context);
+  const art=vm.runInContext(`renderCardBanner({config:{archetype:'classifier',theme:{title:'Glass Hall',
     class0Sprite:'assets/hero.png',sprites:{class1_asset:'assets/scout.png'}}}},'/generated/test/activity.json',true)`,context);
+  await new Promise(resolve=>setImmediate(resolve));
   assert.equal(art.className,'card-banner result-banner');
-  assert.equal(art.children.length,3);
-  const [,left,right]=art.children;
-  assert.equal(left.children.length,1);
-  assert.equal(right.children.length,1);
-  const fallback=right.children[0];
-  assert.deepEqual(images.map(i=>i.src),['yard','hero','scout'].map(n=>'http://localhost:8000/generated/test/assets/'+n+'.png'));
+  assert.equal(art.children.length,1);
+  assert.equal(art.hidden,undefined);
+  assert.deepEqual(calls,[[0,undefined],[1,undefined]]);
+  assert.deepEqual(images.map(i=>i.src),['hero','scout'].map(n=>'http://localhost:8000/generated/test/assets/'+n+'.png'));
   images[1].onload();images[0].onload();
-  assert.deepEqual(draws,[images[1],images[0]]);
-  assert.equal(right.children[0],fallback);
-  assert.equal(art.children[1],left);
+  assert.deepEqual(calls.slice(-2),[[0,images[0]],[1,images[1]]]);
 });
 
 test('theme buttons expose named icons and native keyboard controls',async()=>{
@@ -230,4 +271,13 @@ test('sorter starts at stage one and carries wave score through a one-star clear
   send('ARCADE_NEXT');
   assert.equal(stage.src.searchParams.get('config'),levels[2]);
   assert.equal(stage.src.searchParams.get('priorScore'),'400');
+});
+
+test('landing cards and creation selector expose only the two featured games',async()=>{
+  const {get,context,item}=await mountStudio();
+  context.fetch=async()=>({ok:true,json:async()=>({items:['Alert-Dial','Feature-Classifier','Signal-Sorter'].map(game=>({...item,game})),health:{model:'test'}})});
+  await require('node:vm').runInContext('refresh()',context);
+  assert.equal(get('catalog').children.length,2);
+  assert.equal(get('game').children.length,2);
+  assert.deepEqual(get('catalog').children.map(card=>card.children[1].children[1].textContent),['Feature Classifier','Signal Sorter']);
 });

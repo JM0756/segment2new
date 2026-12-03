@@ -1,5 +1,8 @@
 const $=id=>document.getElementById(id);
 const concepts={
+  'Search-Desk':['Retrieval','Search Desk','Rank the sources that answer the question.'],
+  'Neighborhood-Vote':['Nearest neighbors','Neighborhood Vote','Predict a label using nearby examples.'],
+  'Reward-Workshop':['Reward design','Reward Workshop','Tune weights to reward the intended behavior.'],
   'Signal-Sorter':['Signal routing','Signal Sorter','Switch live conduits to route carriers, filter static, and protect both cores.'],
   'Feature-Classifier':['Overfitting','Feature Classifier','Train a classifier to see past misleading patterns.','#b7dc99','#374d58'],
   'Alert-Dial':['Thresholds','Alert Dial','Tune a checkpoint to catch incidents with fewer false alarms.','#ffb876','#684248'],
@@ -18,6 +21,21 @@ const tile=document.createElement('canvas');tile.width=96;tile.height=80;glyph(t
 document.body.style.setProperty('--matrix','url('+tile.toDataURL()+')');
 function saved(item){return Object.values(item.levels)[0].startsWith('/generated/');}
 let currentCard=null, targetPath=null, session=0, pendingTimer;
+let revising=false;
+function setComposerMode(edit){
+  revising=Boolean(edit && active && targetPath);
+  $('newGame').setAttribute('aria-pressed',String(!revising));
+  $('reviseGame').setAttribute('aria-pressed',String(revising));
+  $('reviseGame').disabled=!active||!targetPath;
+  $('game').disabled=revising;
+  if(!revising && !$('game').value)$('game').value='Feature-Classifier';
+  if(revising)$('game').value=active.game;
+  $('theme').placeholder=revising?'Describe a change to the active game...':'Describe a new game to generate...';
+}
+function resetComposer(){
+  setComposerMode(false);
+  $('sprites').checked=false;
+}
 const words=['Thinking…','Designing world…','Shaping rules…','Balancing difficulty…','Crafting cosmetics…','Polishing sprites…','Checking mechanics…','Almost ready…'];
 const modes=['dark','light','invert'];
 const reduced=()=>window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -34,48 +52,33 @@ function home(){
   closeChat();$('main').append($('play'));$('play').hidden=true;$('stage').removeAttribute('src');
   $('thread').replaceChildren();$('thread').hidden=true;$('back').hidden=true;$('home').hidden=false;
   $('main').classList.remove('conversation');$('status').textContent='';$('send').disabled=false;
-  $('theme').value='';$('theme').placeholder='Describe the setting or game you want to build…';
-  $('game').disabled=false;resizeInput();$('theme').focus();
+  $('theme').value='';resetComposer();resizeInput();$('theme').focus();
 }
 function turn(kind){
   const node=document.createElement('article');node.className='turn '+kind;
   node.setAttribute('aria-label',kind==='user'?'You':'Arcade Studio');$('thread').append(node);return node;
 }
+const previewPlans=fetch('/arcade/floor_plans.json').then(response=>response.json());
 function renderCardBanner(item,file,result=false){
-  const theme=item.config?.theme||item;
   const art=document.createElement('div');
   art.className=result?'card-banner result-banner':'card-banner';
   art.setAttribute('aria-hidden','true');
-  const scene=document.createElement('canvas');
-  scene.width=640;scene.height=240;
-  ArcadeEnvironment.drawArenaBackground(scene.getContext('2d'),640,240,theme,{banner:true});
-  art.append(scene);
-  function load(asset,onLoad){
-    if(!asset)return;
-    const image=new Image();
-    image.onload=()=>onLoad(image);
-    image.src=new URL(asset,new URL(file,location.href)).href;
-  }
-  load(theme.backgroundImage||theme.backgroundSprite,image=>ArcadeEnvironment.backdrop(scene.getContext('2d'),640,240,image));
-  if(item.game==='Signal-Sorter'&&!theme.backgroundImage&&!theme.backgroundSprite){
-    const painter=scene.getContext('2d');
-    for(const [x,color] of [[236,'#8ff6ca'],[395,'#ff9b79']]){
-      painter.fillStyle='#203c55';painter.fillRect(x,113,18,18);
-      painter.fillStyle=color;painter.fillRect(x+3,116,12,12);
-      if(x>300){painter.fillStyle='#203c55';painter.fillRect(x+8,115,3,10);}
+  const scene=document.createElement('canvas');scene.width=640;scene.height=300;art.append(scene);
+  const source=item.config||fetch(file).then(response=>response.json());
+  Promise.all([previewPlans,source]).then(([plans,data])=>{
+    const plan=plans[data.archetype==='orbit'?'classifier':data.archetype];
+    if(!plan || !data.theme)return;
+    const tier=Number(file.match(/(?:level|_L)([123])\.json$/)?.[1]||1);
+    const paint=cardPreview(scene,data,plan,tier),images=[];
+    paint(images);
+    for(const slot of [0,1]){
+      const asset=data.theme['class'+slot+'Sprite']||data.theme.sprites?.['class'+slot+'_asset'];
+      if(!asset)continue;
+      const image=new Image();
+      image.onload=()=>{images[slot]=image;paint(images);};
+      image.src=new URL(asset,new URL(file,location.href)).href;
     }
-  }
-  for(const slot of [0,1]){
-    const actor=document.createElement('span');actor.className='banner-actor';
-    const spec={theme,slot,facing:slot===0?1:-1};
-    const draw=image=>{
-      actor.replaceChildren();
-      ArcadeEnvironment.drawAvatarIcon(actor,image,spec,88);
-    };
-    draw(null);
-    art.append(actor);
-    load(theme['class'+slot+'Sprite']||theme.sprites?.['class'+slot+'_asset'],draw);
-  }
+  }).catch(()=>{art.hidden=true;});
   return art;
 }
 function resultCard(item,file,where,summary){
@@ -104,9 +107,8 @@ function resultCard(item,file,where,summary){
   card.append(renderCardBanner(item,file,true),body);where.append(card);
   function mount(){
     if(currentCard)currentCard.hidden=false;currentCard=open;open.hidden=true;
-    card.append($('play'));targetPath=file;$('game').value=item.game;$('game').disabled=true;
-    $('sprites').checked=Boolean(item.thumbnail);$('theme').placeholder='Describe a change to this game…';
-    play(item,file);$('status').textContent='';
+    card.append($('play'));targetPath=file;$('game').value=item.game;
+    play(item,file);resetComposer();$('status').textContent='';
     if(!summary||document.activeElement===open)card.focus();
   }
   mount();
@@ -204,8 +206,9 @@ async function libraryRequest(endpoint,method,game,path){
   if(!response.ok||!result.ok)throw Error(result.error||'The library could not be updated.');
   return result;
 }
+const featuredGames=['Feature-Classifier','Signal-Sorter'];
 function cards(){
-  const library=items.filter(i=>concepts[i.game]&&!saved(i));
+  const library=items.filter(i=>featuredGames.includes(i.game)&&!saved(i));
   $('catalog').replaceChildren(...library.map(i=>{
     const [cat,title,desc]=concepts[i.game]||['ML arcade',i.game,'Play the interactive activity.','#aadbd7'];
     const file=Object.values(i.levels)[0],b=button('Play '+title,()=>resultCard(i,file,turn('assistant')));b.textContent='';b.className='card game-card';
@@ -243,14 +246,14 @@ async function refresh(){
   const r=await fetch('/api/catalog');if(!r.ok)throw Error('Unable to load the game library.');
   const catalog=await r.json();items=catalog.items;$('model').textContent='FreeLLMAPI / '+catalog.health.model;cards();
   const selected=$('game').value;
-  $('game').replaceChildren(...[...new Set(items.map(i=>i.game))].map(g=>new Option(concepts[g]?.[1]||g,g)));
-  if(selected)$('game').value=selected;
+  $('game').replaceChildren(...featuredGames.filter(g=>items.some(i=>i.game===g)).map(g=>new Option(concepts[g]?.[1]||g,g)));
+  if(featuredGames.includes(selected))$('game').value=selected;
 }
-async function send(e){
+async function send(e,revise=revising){
   e.preventDefault();
-  const prompt=$('theme').value.trim();if(busy||!prompt)return;
-  const id=session,chat=Boolean(active),game=chat?active.game:$('game').value;
-  const data=chat?{game,path:targetPath,message:prompt,sprites:$('sprites').checked}:
+  const prompt=$('theme').value.trim();if(busy||!prompt||revise&&(!active||!targetPath))return;
+  const id=session,game=revise?active.game:$('game').value;
+  const data=revise?{game,path:targetPath,message:prompt,sprites:$('sprites').checked}:
     {game,topic:concepts[game]?.[0]||game,theme:prompt,sprites:$('sprites').checked,pair:true};
   busy=true;$('send').disabled=true;enterThread();$('status').textContent='';
   turn('user').textContent=prompt;
@@ -260,7 +263,7 @@ async function send(e){
   if(!reduced())pendingTimer=setInterval(()=>{thinking.textContent=words[++step%words.length];},1600);
   $('theme').value='';resizeInput();$('theme').focus();reply.scrollIntoView({block:'nearest'});
   try{
-    const response=await fetch('/api/'+(chat?'chat-refine':'generate'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+    const response=await fetch('/api/'+(revise?'chat-refine':'generate'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
     const result=await response.json();
     if(id!==session)return;
     if(!response.ok||!result.ok)throw Error(result.error||'Generation failed (HTTP '+response.status+').');
@@ -279,12 +282,15 @@ async function send(e){
   }catch(error){
     if(id!==session)return;
     reply.textContent=error.message;
-    reply.append(button('Edit and retry',()=>{$('theme').value=prompt;resizeInput();$('theme').focus();}));
+    reply.append(button('Edit and retry',()=>{setComposerMode(revise && targetPath===data.path);$('theme').value=prompt;resizeInput();$('theme').focus();}));
   }finally{
     if(id===session){clearInterval(pendingTimer);busy=false;$('send').disabled=false;}
   }
 }
 $('composer').onsubmit=send;
+$('newGame').onclick=resetComposer;
+$('reviseGame').onclick=()=>setComposerMode(true);
+resetComposer();
 $('theme').oninput=resizeInput;
 $('theme').onkeydown=e=>{
   if(e.key==='Enter'&&!e.shiftKey&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!e.isComposing&&e.keyCode!==229){
@@ -302,7 +308,7 @@ $('stageChat').onsubmit=async e=>{
   if(!prompt||busy)return;
   $('theme').value=prompt;$('remixText').value='';closeChat();
   if(document.fullscreenElement)await document.exitFullscreen();
-  await send(e);
+  await send(e,true);
 };
 $('fullscreen').onclick=async()=>{
   try{if(document.fullscreenElement)await document.exitFullscreen();else await $('play').requestFullscreen();}

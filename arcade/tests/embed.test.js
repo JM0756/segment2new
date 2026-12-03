@@ -24,13 +24,13 @@ for(const dir of fs.readdirSync(base).filter(name=>fs.existsSync(base+'/'+name+'
   for (const configPath of ['default.json', generatedPath]) {
     test(dir+' startup and host message with '+configPath,async ()=>{
       const elements=new Map();
-      const imageURLs=[], drawings=[];
+      const imageURLs=[], drawings=new Set();
       const drawing = {
-        clearRect(){},createLinearGradient(){return {addColorStop(){}};},roundRect(){},setTransform(){},save(){},restore(){},strokeRect(){},strokeText(){},rotate(){},scale(){},stroke(){},moveTo(){},lineTo(){},translate(){},ellipse(){},fillText(label){drawings.push(label);},
+        clip(){}, clearRect(){},createLinearGradient(){return {addColorStop(){}};},roundRect(){},setTransform(){},save(){},restore(){},strokeRect(){},strokeText(){},rotate(){},scale(){},stroke(){},moveTo(){},lineTo(){},translate(){},ellipse(){},fillText(label){drawings.add(label);},
         measureText(text){return {width:text.length*5};},
-        beginPath(){}, arc(){drawings.push('circle');}, fill(){},
-        fillRect(){drawings.push(this.fillStyle);},
-        drawImage(image,...bounds){assert.ok(bounds.every(Number.isFinite)); drawings.push('image');}
+        beginPath(){}, arc(){drawings.add('circle');}, fill(){},
+        fillRect(){drawings.add(this.fillStyle);},
+        drawImage(image,...bounds){assert.ok(bounds.every(Number.isFinite)); drawings.add('image');}
       };
       class Image {
         set src(url) {
@@ -66,9 +66,10 @@ for(const dir of fs.readdirSync(base).filter(name=>fs.existsSync(base+'/'+name+'
       let frame;
       const context=vm.createContext({location:{search},performance,requestAnimationFrame(fn){frame=fn;},document,parent,URLSearchParams,URL,Image,setTimeout,clearTimeout,
         window:{devicePixelRatio:2,location:{search,href:'http://localhost/arcade/'+dir+'/source/index.html'+search},addEventListener:(type,fn)=>{if(type==='message')receive=fn;if(type==='keydown')keyDown=fn;if(type==='keyup')keyUp=fn;}},
-        fetch:async url=>{requested=url;return {json:async ()=>config};}});
+        fetch:async url=>{if(url==='../../floor_plans.json')return {json:async()=>require('../floor_plans.json')};requested=url;return {json:async ()=>config};}});
 
-      for(const file of ['../../tutorial.js','../../shuffle.js','game_logic.js','../../environment.js','sprites.js','../../field_cases.js','game.js','../../world_engine.js','../../world.js','../../animation.js','../../narrator.js','../../arcade_hud.js']) vm.runInContext(fs.readFileSync(path+file,'utf8'),context);
+      const scripts=fs.readFileSync(path+'index.html','utf8').matchAll(/<script src="([^"]+)"/g);
+      for(const [,file] of scripts) vm.runInContext(fs.readFileSync(path+file,'utf8'),context);
       await new Promise(resolve=>setImmediate(resolve));
       assert.equal(requested,configPath);
       assert.equal(elements.get('title').textContent,config.theme.title+(dir==='Signal-Sorter'?' · Stage '+(configPath==='default.json'?1:2):''));
@@ -77,26 +78,44 @@ for(const dir of fs.readdirSync(base).filter(name=>fs.existsSync(base+'/'+name+'
 
       } else {
         const assets='http://localhost/generated/'+dir+'/assets/';
-        assert.deepEqual(imageURLs,[assets+'first.png',assets+'missing.png',assets+'scene.png']);
-        assert.ok(drawings.includes('image'));
+        assert.deepEqual(imageURLs,[assets+'first.png',assets+'missing.png']);
       }
 
       receive({source:parent,origin:'https://host.example',data:{type:'LOAD_CONFIG',config}});
       await new Promise(resolve=>setImmediate(resolve));
       const arena=elements.get('arena');arena.width=560;arena.height=144;arena.context=drawing;
-      if(configPath!== 'default.json'){
-        vm.runInContext(`for(const name of ['ground','foreground']){
-          ArcadeEnvironment[name]=()=>{throw Error('Generated background covered by '+name)};
-        }`,context);
-        assert.equal(vm.runInContext('land',context),null);
-        const blits=[];
-        context.recordBlit=(...args)=>blits.push(args);
-        vm.runInContext('const blit=ArcadeEnvironment.blit; ArcadeEnvironment.blit=(ctx,img,...args)=>{if(img===scenery)recordBlit(...args);blit(ctx,img,...args)}',context);
+      const primitiveCalls=new Set();
+      const fixtureRoles=new Set();
+      context.recordPrimitive=(name,options)=>{
+        primitiveCalls.add(name);
+        if(name==='drawChoice')fixtureRoles.add(options.role);
+        if(name==='drawControlStation')fixtureRoles.add(options.kind);
+      };
+      vm.runInContext(`for(const name of Object.keys(ProceduralSprites)){
+        const draw=ProceduralSprites[name];if(typeof draw!=="function")continue;ProceduralSprites[name]=(...args)=>{recordPrimitive(name,args[3]);return draw(...args)};
+      }`,context);
+      frame(performance.now());
+      assert.equal(drawing.imageSmoothingEnabled,false);
+      assert.ok(vm.runInContext('sceneRenderer && deck.width<worldWidth && deck.y>0',context));
+      assert.ok(drawings.has('image')); // The baked panorama and deck were composited.
+      for(const name of ['drawEmitterTower','drawTerminalConsole','drawConduit'])
+        assert.equal(primitiveCalls.has(name),dir==='Signal-Sorter',dir+' fixture '+name);
+      assert.equal(primitiveCalls.has('drawChoice'),dir!=='Signal-Sorter');
+      assert.ok(primitiveCalls.has('drawWorldLabel'));
+      const plan=require('../floor_plans.json')[config.archetype];
+      const expectedRoles=[plan.choice,plan.checkpoint].filter(role=>role && role!=='scanner');
+      assert.deepEqual(fixtureRoles,new Set(expectedRoles));
+      const centerSprite=dir==='Signal-Sorter'?'drawSwitchPad':dir==='Feature-Classifier'?'drawScannerPad':'drawControlStation';
+      assert.ok(primitiveCalls.has(centerSprite),dir+' rendered '+centerSprite);
+      if(configPath==='default.json'){
+        await vm.runInContext('const declaredConfig=config;start({...config,environment:{...config.environment,fixtures:{}}},configPath)',context);
+        primitiveCalls.clear();
         frame(performance.now());
-        const [x,y,w,h]=blits[0];
-        assert.ok(x<=0 && y<=0 && x+w>=vm.runInContext('worldWidth',context) && y+h>=vm.runInContext('worldHeight',context));
+        for(const fixture of ['drawEmitterTower','drawTerminalConsole','drawConduit','drawChoice','drawControlStation','drawScannerPad'])
+          assert.ok(!primitiveCalls.has(fixture),dir+' rendered an undeclared '+fixture);
+        await vm.runInContext('start(declaredConfig,configPath)',context);
+        frame(performance.now());
       }
-      frame(performance.now());assert.equal(drawing.imageSmoothingEnabled,true);
       assert.equal(arena.width,1120);assert.equal(arena.height,490);
       if(dir==='Feature-Classifier' && configPath==='default.json'){
         for(const [width,height,scale] of [[800,450,450/620],[1920,1080,1.25],[390,740,.68]]){
@@ -144,7 +163,7 @@ for(const dir of fs.readdirSync(base).filter(name=>fs.existsSync(base+'/'+name+'
         assert.equal(intro.hidden,false);
         assert.equal(intro.children[0].children[1].textContent,config.theme.title);
         assert.equal(read('config.environment.platform.material'),'lab_tile');
-        assert.ok(read('deckTexture && deck.x>0 && deck.width<worldWidth'));
+        assert.ok(read('sceneRenderer && deck.x>0 && deck.width<worldWidth'));
         assert.equal(read('config.environment.weather.type'),'dust');
         assert.equal(read('config.environment.particles.type'),'neon_glints');
         for(const [label,weather,particles,style] of [['Reef','bubbles','spores','abyssal_neon'],
@@ -171,8 +190,8 @@ for(const dir of fs.readdirSync(base).filter(name=>fs.existsSync(base+'/'+name+'
       assert.match(markup,/<\/header><\/section>\s*<section class="console"/);
       for(const id of ['phase','objective','itemId','traits','progress','pips','actions','help'])
         assert.ok(markup.split('<section class="console"')[1].includes('id="'+id+'"'));
-      assert.ok(drawings.includes('SCAN'));
-      for(const prefix of ['01 · ','02 · '])assert.ok(drawings.some(label=>typeof label==='string' && label.startsWith(prefix)));
+      assert.ok(drawings.has(read('view.checkpointLabel')));
+      for(const prefix of ['01 · ','02 · '])assert.ok([...drawings].some(label=>typeof label==='string' && label.startsWith(prefix)));
       const initialScore=read('JSON.stringify(view.score)');
       assert.match(instruction(),/Part 1 · 1\/6/);
       if(configPath!== 'default.json'){
@@ -209,7 +228,7 @@ for(const dir of fs.readdirSync(base).filter(name=>fs.existsSync(base+'/'+name+'
       context.longTrait=long;
       read("const originalView=round.view.bind(round); round.view=()=>({...originalView(),traits:[['Anatomy',longTrait]]});render()");
       assert.ok(elements.get('traits').children.some(cell=>cell.children[1].textContent===long));
-      frame(now+=30);assert.ok(!drawings.includes(long));
+      frame(now+=30);assert.ok(!drawings.has(long));
       read('round.view=originalView;render()');
       frame(now+=30);
       if(dir!=='Feature-Classifier'){
@@ -218,6 +237,13 @@ for(const dir of fs.readdirSync(base).filter(name=>fs.existsSync(base+'/'+name+'
         assert.doesNotMatch(read("lines.join(' ')"),/tether|Feature-Classifier|Spurious Reliance/i);
         read("const choices=[];const act=round.act.bind(round);round.act=i=>{choices.push(i);return act(i)}");
         clickLeader(0);clickLeader(1);assert.deepEqual(Array.from(read('choices')),[0,1]);
+        assert.equal(read("'specimen' in pilot"),false);
+        if(dir==='Alert-Dial'){
+          press(' ','Space');tick(45);
+          assert.equal(read('view.calibration.evaluated'),true);
+          assert.equal(read('feedback'),null);
+          assert.equal(read('hits.length'),0);
+        }
         return;
       }
       press('1');press('2');assert.ok(read('pilot.tethered'));
@@ -225,13 +251,7 @@ for(const dir of fs.readdirSync(base).filter(name=>fs.existsSync(base+'/'+name+'
       await read('start(config,configPath)');frame(now+=30);
       read("const decisions=[]; const act=round.act.bind(round); round.act=i=>{decisions.push(i);return act(i)}");
       const moveTo=(x,y)=>{read(`pilot.walkTo({x:${x},y:${y}})`);tick(140);};
-      if(configPath===generatedPath){
-        const vent=read('world.hazards[0]');
-        moveTo(vent.x-.052,vent.y);assert.match(elements.get('objective').textContent,/Disable vent/);
-        press('e');tick(1);assert.equal(vent.active,false);
-        assert.match(elements.get('objective').textContent,/Enable vent/);
-        press('e');assert.equal(vent.active,true);
-      }else assert.equal(read('world.hazards.length+world.obstacles.length'),0);
+      assert.equal(read('world.hazards.length'),0);
       moveTo(.03,.93);press('e');assert.deepEqual(Array.from(read('decisions')),[]);
       assert.equal(read('scanTime'),-Infinity);
       const emptyBay=read('signs()[0]');moveTo(emptyBay.x,emptyBay.y);press('e');
@@ -288,16 +308,16 @@ for(const dir of fs.readdirSync(base).filter(name=>fs.existsSync(base+'/'+name+'
         press(' ','Space');tick(16);
         const side=read('flight.side'),hit=read('hits.find(h=>!h.station).x/mapWidth()');
         assert.ok(side?hit>center.x:hit<center.x);
-        assert.ok(drawings.includes(read("flight.name+' ('+flight.confidence+'%)'")));
+        assert.ok(drawings.has(read("flight.name+' ('+flight.confidence+'%)'")));
         assert.equal(read('view.completed'),0);
         tick(20);assert.equal(read('view.completed'),1);
         assert.equal(read('flight.arrived'),true);
-        assert.ok(drawings.includes(read("flight.correct?'#60d99c':'#ff726c'")));
+        assert.ok(drawings.has(read("flight.correct?'#60d99c':'#ff726c'")));
         tick(210);
         assert.equal(elements.get('pips').children.length,4);
         assert.deepEqual(elements.get('pips').children.map(p=>p.className),
           Array.from(read('view.verification'),r=>r.correct?'verified':'missed'));
-        assert.ok(drawings.includes('#ff726c'));
+        assert.ok(drawings.has('#ff726c'));
         assert.match(elements.get('verification').textContent,/FIELD TEST · 4\/4/);
         if(followShortcut){
           assert.ok(read('view.auditAvailable'));

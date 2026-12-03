@@ -8,7 +8,9 @@ from studio import server
 
 def test_catalog_includes_complete_arena_levels():
     items = server.catalog()
-    for game in server.ARCHETYPES:
+    games = {item['game'] for item in items if item['levels'][1].startswith('/arcade/')}
+    assert games == {'Feature-Classifier', 'Signal-Sorter'}
+    for game in games:
         entry = next(item for item in items if item['game'] == game)
         assert set(entry['levels']) == {1, 2, 3}
         for level, url in entry['levels'].items():
@@ -31,7 +33,10 @@ def test_remix_creates_valid_new_revision(tmp_path, monkeypatch):
     monkeypatch.setattr(server, 'catalog', lambda: [dict(game=game,levels={1:url})])
     monkeypatch.setattr(server, 'LLMClient', lambda: client)
     result = server.operation('/api/chat-refine', dict(game=game,path=url,message='Change the title'))
-    assert json.loads((tmp_path / result['config_path'][1:]).read_text()) == cfg
+    level = json.loads((tmp_path / result['config_path'][1:]).read_text())
+    assert level['environment']['platform']['pattern']
+    cfg["theme"]["title"] = "Studio Revision"
+    assert {key:level[key] for key in cfg} == cfg
     assert result['config_path'].startswith('/generated/.tmp/') and set(result['levels'])=={1,2,3}
     assert not (tmp_path/'generated'/game).exists()
     assert local.read_text() == original
@@ -41,7 +46,7 @@ def test_remix_creates_valid_new_revision(tmp_path, monkeypatch):
 
 
 def test_catalog_keeps_same_theme_runs_in_separate_asset_bundles(tmp_path, monkeypatch):
-    game = 'Claim-Inspector'
+    game = 'Signal-Sorter'
     source = tmp_path/'arcade'/game/'source'
     source.mkdir(parents=True)
     cfg = json.loads((server.GAMES/game/'source/default.json').read_text())
@@ -60,10 +65,10 @@ def test_catalog_keeps_same_theme_runs_in_separate_asset_bundles(tmp_path, monke
     monkeypatch.setattr(server,'GAMES',tmp_path/'arcade')
     baseline,old,saved = server.catalog()
     assert baseline['levels'][1].endswith('/default.json')
-    assert saved['backgroundSprite'] == '/generated/Claim-Inspector/assets/arena.png'
+    assert saved['backgroundSprite'] == '/generated/Signal-Sorter/assets/arena.png'
     assert saved['environment'] == cfg['theme']['environment']
-    assert saved['levels'] == {1:'/generated/Claim-Inspector/new_L1.json'}
-    assert old['levels'] == {1:'/generated/Claim-Inspector/old_L1.json',2:'/generated/Claim-Inspector/old_L2.json'}
+    assert saved['levels'] == {1:'/generated/Signal-Sorter/new_L1.json'}
+    assert old['levels'] == {1:'/generated/Signal-Sorter/old_L1.json',2:'/generated/Signal-Sorter/old_L2.json'}
 
 def test_pixel_settings_session_and_dotenv(monkeypatch,tmp_path):
     monkeypatch.delenv("PIXELLAB_API_KEY",raising=False)
@@ -106,7 +111,7 @@ def test_startup_cleanup_migrates_opaque_characters_once_and_preserves_scenes(tm
 
 
 @pytest.mark.parametrize("animated", [False, True])
-def test_save_and_delete_draft_with_all_three_art_assets(tmp_path,monkeypatch,animated):
+def test_save_and_delete_draft_with_procedural_background(tmp_path,monkeypatch,animated):
     from email.message import Message
     from io import BytesIO
     from PIL import Image
@@ -156,7 +161,7 @@ def test_save_and_delete_draft_with_all_three_art_assets(tmp_path,monkeypatch,an
             assert (directory/art).read_bytes()==((tmp_path/data['path'][1:]).parent/art).read_bytes()
     item=next(i for i in server.catalog() if saved['config_path'] in i['levels'].values())
     expected_asset='/assets/class1_anim.png' if animated else '/assets/class1.png'
-    assert item['class1Sprite'].endswith(expected_asset) and '/.tmp/' not in item['backgroundSprite']
+    assert item['class1Sprite'].endswith(expected_asset) and item['backgroundSprite'] is None
     assert request('/api/saved-game',data,'DELETE')[0]==400
     status,_=request('/api/saved-game',dict(game=game,path=saved['config_path']),'DELETE')
     assert status==200 and not directory.exists()
@@ -175,9 +180,9 @@ def test_import_loads_repository_env_before_client_configuration(tmp_path, monke
     (studio.parent/'.env').write_text(
         ' export LLM_BASE_URL = "http://localhost:4321/v1"\n'
         "LLM_API_KEY='  test key #1  '\nLLM_MODEL = auto\n"
-        'IMAGE_MODEL = test-image\nPIXELLAB_API_KEY=pixel-test\n'
+        'IMAGE_MODEL = test-image\nUSE_PIXELLAB=true\nPIXELLAB_API_KEY=pixel-test\n'
     )
-    for key in ('LLM_BASE_URL','LLM_API_KEY','LLM_MODEL','IMAGE_MODEL','PIXELLAB_API_KEY'):
+    for key in ('LLM_BASE_URL','LLM_API_KEY','LLM_MODEL','IMAGE_MODEL','PIXELLAB_API_KEY','USE_PIXELLAB'):
         monkeypatch.delenv(key, raising=False)
     script = """
 import runpy, sys

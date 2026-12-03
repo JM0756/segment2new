@@ -1,8 +1,12 @@
 import json
+if __package__:
+    from .schemas import level_schema
+else:
+    from schemas import level_schema
 
 UI_KEYS = ("practice", "begin", "skip", "guide", "check", "again", "success", "failure", "hintLabel")
 
-PROMPT_VERSION = "fgp-v3"
+PROMPT_VERSION = "fgp-v5"
 SPRITE_STYLE = ("16-bit pixel art, crisp pixel edges, centered isolated sprite on a pure solid "
                 "#FFFFFF background, no floor, no shadow, no frame, no text.")
 TIERS = {
@@ -32,7 +36,7 @@ def build_messages(source, archetype, topic, theme, level, previous, generate_sp
         knobs = f"Use {features} features, pool size within {pool}, bias within {bias}, and {tests} curveballs."
     inputs = {"topic": topic, "theme": theme, "level": f"level_{level}",
               "constraints": [TIERS[level], knobs, "Give this game a themed title and short subtitle shared by all tiers."]}
-    inputs["world_physics_schema"] = json.loads((source.parents[1]/"world_physics.schema.json").read_text())
+    inputs["constraints"].append("Use one to three title-cased words per title, class, terminal and trait label. Section headings are never names. Provide environment.entities in slot order with category, silhouette, primaryColor, secondaryColor, accentColor, hasGlow and accessoryType. L1 teaches the base rule in clear light. L2 combines cues around separated perimeter obstacles. L3 must change which decision wins through a distribution shift, timing, conflicting evidence, or revised objective. Explain the changed rule in the hint.")
     inputs["constraints"].append("Design top-level world_physics for each level: normalized center coordinates, "
         "theme-matched surface speed, drag, trails, interactive structures and one or two small perimeter props clear of all walking lanes. "
         "Keep obstacles away from entry-to-checkpoint lane and zones. Preserve mechanics for physical edits. "
@@ -41,8 +45,9 @@ def build_messages(source, archetype, topic, theme, level, previous, generate_sp
     inputs["constraints"].append("Provide tilemap as 12 strings of 20 tiles each. Use . for floor, # for props, ~ for terrain. "
         "Place one S entry, ? inspection pad and L/R gates at their world_physics coordinates. Connect all four by walking paths. "
         "Keep level 1 open, add obstacles at level 2 and terrain zones at level 3.")
-    if archetype in ("Feature-Classifier", "Signal-Sorter"):
-        inputs["visual_keys"] = {"environment": {"weather": {}, "particles": {}, "platform": {}}, "titleScreen": {"catchyTitle": "", "divisionBadge": "", "tagline": "", "fontStyle": "", "artStyle": ""}}
+    inputs["visual_keys"] = {"environment": {"sceneType": "industrial_lab", "palette": {},
+                                               "weather": {}, "particles": {}, "platform": {}},
+                             "titleScreen": {"catchyTitle": "", "divisionBadge": "", "tagline": "", "fontStyle": "", "artStyle": ""}}
     if archetype == "Feature-Classifier":
         inputs["cue_example"] = {"name":"aura", "role":"spurious", "values":["crimson_mist","blue_glow"],
                                  "label":"Aura", "value_labels":{"crimson_mist":"Crimson mist","blue_glow":"Blue glow"}}
@@ -64,7 +69,7 @@ def build_messages(source, archetype, topic, theme, level, previous, generate_sp
     inputs["constraints"].append(
         "Design a complete theme.environment for this specific world: setting_name, floor_style, "
         "primary_color, secondary_color, accent_color and at least two distinct perimeter props. "
-        "Each tier visits a distinct location within the world. Change layout, perimeter props and palette while preserving class identities, feature identifiers and cue terminology. Select the architectural layout matching the scenario (space-station, speakeasy, party, wasteland, laboratory, clinical, newsroom, archive, reactor-core, observation-deck, forest-edge, misty-hollow, ancient-ruins). Use original setting-specific materials and props. Give obstacles, hazards and station landmarks name, visualPrompt, role, primaryColor and accentColor. Put hazards in world_physics.hazards with dx/dy. Set platform.pattern (cobble/pavers/grate/planks/tiles/organic) and groutColor. Choreograph weather and particles with shape (droplet/flake/mote/streak/ring/spark), vx/vy in pixels per second, size, count, color, glow and pulseHz. Omit preset for a custom setting. "
+        "Each tier visits a distinct location within the world. Change layout, perimeter props and palette while preserving class identities, feature identifiers and cue terminology. Select the architectural layout matching the scenario (space-station, speakeasy, party, wasteland, laboratory, clinical, newsroom, archive, reactor-core, observation-deck, forest-edge, misty-hollow, ancient-ruins). Use original setting-specific materials and props. Set environment.layoutStyle, surfacePattern, and fixture shape/visualStyle to suit the mechanic. Use nouns and concise entity labels from the request. Give obstacles and station landmarks name, visualPrompt, role, primaryColor and accentColor. Set platform.pattern (cobble/pavers/grate/planks/tiles/circuit/organic) and groutColor. Choreograph weather and particles with shape (droplet/flake/mote/streak/ring/spark), vx/vy in pixels per second, size, count, color, glow and pulseHz. Omit preset for a custom setting. "
         "Never supply class0Sprite, class1Sprite, backgroundSprite or image asset paths; the image stage writes them."
     )
     if level == 3:
@@ -78,7 +83,7 @@ def build_messages(source, archetype, topic, theme, level, previous, generate_sp
         path = source / (name + ".json")
         if name=="default" and level>1:
             path = source/f"level{level}.json"
-        inputs[name] = json.loads(path.read_text())
+        inputs[name] = level_schema(source) if name == "config_schema" else json.loads(path.read_text())
     exemplar = inputs["default"]
     inputs["required_ui_example"] = {"archetype": exemplar["archetype"],
                                      "theme": {key: exemplar["theme"][key] for key in UI_KEYS}}

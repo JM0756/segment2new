@@ -13,10 +13,12 @@ const lastLevel=Number(params.get('lastLevel')||3);
 const tutorialMode=params.get('mode')==='tutorial';
 const priorWaveScore=Math.max(0,Number.parseInt(params.get('priorScore'),10)||0);
 let reported=false, passed=false, guideStep=-1, lines=[], practiceActors=[];
-let escortMode,lastChoice,cohort,world,lowProfile,hover=null;
+let escortMode,lastChoice,world;
 const entryPaths=new Map(),held=new Set();
-let savedPilot=null,land,spawnUntil=-Infinity;
-let deck=null,deckTexture=null;
+let savedPilot=null;
+const floorPlans=fetch("../../floor_plans.json").then(response=>response.json());
+let floorPlan;
+let deck=null,sceneRenderer=null,hardwareHits=[];
 const floorTop=()=>deck?.y??worldHeight*.43, floorHeight=()=>deck?.height??worldHeight*.37;
 let pilot=null,frameTime=0,track=[],lastMark=0;
 const movement={a:[-1,0],d:[1,0],w:[0,-1],s:[0,1],arrowleft:[-1,0],arrowright:[1,0],arrowup:[0,-1],arrowdown:[0,1]};
@@ -25,17 +27,17 @@ function takeControl(){
   if(guideStep>2 || guideStep<0&&(view.field||view.done) || !world.grid)return false;
   if(!pilot){
     const hit=hits.find(h=>!h.station),p=hit?{x:hit.x/mapWidth(),y:(hit.y+11)/floorHeight()}:world.structures.entry;
-    pilot=WorldEngine.controller(world,p);
+    pilot=WorldEngine.controller(world,p,config.archetype);
   }
   return true;
 }
 function signs(){
-  const choices=guideStep>=0?practiceActors.slice(0,2).map(a=>a.label):view.actions;
-  return choices.map((label,i)=>{
-    const side=i%2,z=ArcadeWorld.zone(world,side);
-    const count=Math.ceil((choices.length-side)/2);
-    const row=Math.floor(i/2),offset=Math.ceil(row/2)*(row%2?-1:1);
-    return {...z,x:z.x,y:z.y+offset*Math.min(.22,.8/count),label,index:i};
+  if(!floorPlan.choice || config.environment.fixtures.choice!==floorPlan.choice)return [];
+  const choices=guideStep>=0?practiceActors.slice(0,2).map(a=>a.label):view.stationLabels||view.actions;
+  return choices.map((label,index)=>{
+    const z=ArcadeWorld.zone(world,index%2);
+    const pos=ProceduralWorld.stationPoint(config.environment.layoutStyle,world,choices.length,index);
+    return {...z,...pos,label,index};
   });
 }
 function inspectHere(){
@@ -68,9 +70,7 @@ function interactionTarget(){
   const bay=WorldEngine.nearby(pos,signs());
   if(bay)return {point:bay,type:'bay',hint:pilot.tethered?'Deliver to Bay 0'+(bay.index+1)+' · '+bay.label:view.readyToSubmit?'[Space] '+view.submit:'Collect the item at the scanner first.'};
   const pad=world.structures.checkpoint;
-  if(WorldEngine.nearby(pos,[pad]))return {point:pad,type:'pad',hint:pilot.tethered?'Deep scan':'Inspect & Tether'};
-  const vent=WorldEngine.nearby(pos,world.hazards);
-  if(vent)return {point:vent,type:'vent',hint:vent.active?'Disable vent':'Enable vent'};
+  if(config.environment.fixtures.checkpoint===floorPlan.checkpoint && WorldEngine.nearby(pos,[pad]))return {point:pad,type:'pad',hint:pilot.tethered?'Deep scan':'Inspect & Tether'};
   return null;
 }
 function interactHere(space=false){
@@ -85,14 +85,9 @@ function interactHere(space=false){
     if(guideStep>=0)guideInput('inspect');
     else if(!alreadyAttached && round.inspect)action(()=>round.inspect(),true);
     render();
-  }else if(target?.type==='vent' && !space){
-    target.point.active=!target.point.active;
   }else if(target?.type==='bay' && pilot.tethered){
     const bay=target.point;
-    const actor=(guideStep>=0?practiceActors:view.actors).find(a=>!a.station);
-    handoff={actor,from:pilot.specimen(),to:bay,start:gameNow()};
-    pilot.release();
-    targetPulse[bay.index%2]=handoff.start;
+    pilot.release();targetPulse[bay.index%2]=gameNow();
     if(guideStep>=0){guideInput('classify');held.clear();}
     else choose(bay.index);
   }else if(space && guideStep<0 && view.readyToSubmit)submit();
@@ -100,7 +95,7 @@ function interactHere(space=false){
 let pausedAt=null,pausedDuration=0,streamMode=false;
 const gameNow=()=>(pausedAt??performance.now())-pausedDuration;
 let flight=null,auditOpened=false;
-let handoff=null,objective='';
+let objective='';
 let scanTime=-Infinity;
 const targetPulse=[-Infinity,-Infinity];
 let feedback=null, pulse=0, arrival=0, origin, hits=[];
@@ -190,21 +185,22 @@ function renderClear(){
   const next=tier<lastLevel?button('NEXT LEVEL',advance):button('PLAY AGAIN',replay);
   next.className='next-stage';cleared.replaceChildren();cleared.append(title,summary,next,card);
 }
-let waves=[];
+let waves=[],sweepStart=-Infinity;
+const sweepProgress=now=>Math.min(1,Math.max(0,(now-sweepStart)/900));
 function action(fn, inspection=false) {
   if(!round)return;
   const last=view.target;
   const outcome=fn();chime(outcome?.correct===false?180:520);pulse=gameNow();
   if(inspection)scanTime=pulse;
-  if(outcome?.destination!==undefined)scanTime=-Infinity;
+  if(outcome?.calibration)sweepStart=pulse;
   if(outcome?.destination!==undefined){
-    const actor=view.actors[outcome.actor], hit=hits[outcome.actor];
-    handoff=null;cohort.add(actor,outcome.destination,outcome.correct,pulse,(hit?.x??mapWidth()/2)/mapWidth(),((hit?.y??floorHeight()/2)+11)/floorHeight());
+    scanTime=-Infinity;
+    targetPulse[outcome.destination]=pulse;
     feedback=null;
   }else if(outcome && hits[outcome.actor])feedback=ArcadeHUD.spawnCallout(hits[outcome.actor],outcome,pulse);
   view=round.view();
   if(last!==view.target){
-    arrival=pulse;spawnUntil=view.field?-Infinity:pulse+500;entryPaths.clear();if(escortMode)pilot.release();else pilot=null;lastChoice=null;hits=[];
+    arrival=pulse;entryPaths.clear();if(escortMode)pilot.release();else if(!view.calibration)pilot=null;lastChoice=null;hits=[];
     if(feedback)feedback.detached=true; // Keep the callout at the previous sample, but show the new cues immediately.
   }
   if(!view.done){passed=false;reported=false;}
@@ -423,8 +419,8 @@ function finishGuide(){
   if(streamMode&&!tutorialMode){ArcadeTutorial.finish(gameId);guideStep=-1;render();return;}
   ArcadeTutorial.finish(gameId);
   if(tutorialMode){passed=true;report('ARCADE_PROGRESS',true,100);report('ARCADE_NEXT',true,100);return;}
-  guideStep=-1;scanTime=-Infinity;pilot=savedPilot||(escortMode?WorldEngine.controller(world):null);savedPilot=null;handoff=null;held.clear();hits=[];track=[];entryPaths.clear();
-  feedback=null;arrival=gameNow();spawnUntil=pilot||view.field?-Infinity:arrival+500;render();
+  guideStep=-1;scanTime=-Infinity;pilot=savedPilot||(escortMode?WorldEngine.controller(world,undefined,config.archetype):null);savedPilot=null;held.clear();hits=[];track=[];entryPaths.clear();
+  feedback=null;arrival=gameNow();render();
 }
 function consoleReadout(guided){
   const m=config.mechanics,t=config.theme;
@@ -532,7 +528,7 @@ function render() {
   }
 }
 let worldWidth=560,worldHeight=245;
-let scenery, layout;
+let layout;
 function mapWidth(){
   return deck?.width??worldWidth;
 }
@@ -540,7 +536,7 @@ function strideTime(now){
   return now*world.surface.speedMultiplier*.9/world.surface.drag;
 }
 function arenaLayout(logicalWidth,logicalHeight){
-  const uiScale=Math.max(.68,Math.min(1.25,Math.min(logicalWidth/1100,logicalHeight/620)));
+  const uiScale=Math.min(logicalWidth/400,logicalHeight/350,Math.max(.68,Math.min(1.25,logicalWidth/1100,logicalHeight/620)));
   return {logicalWidth,logicalHeight,uiScale};
 }
 function resizeCanvas(){
@@ -551,98 +547,75 @@ function resizeCanvas(){
     canvas.width=width;canvas.height=height;
   }
   const logicalWidth=Math.max(1,canvas.clientWidth),logicalHeight=Math.max(1,canvas.clientHeight);
-  if(layout?.logicalWidth!==logicalWidth || layout.logicalHeight!==logicalHeight){
+  const resized=layout?.logicalWidth!==logicalWidth || layout.logicalHeight!==logicalHeight;
+  if(resized){
     layout=arenaLayout(logicalWidth,logicalHeight);
   }
   // One transform scales sprites, text, particles and pointer hit boxes together.
   worldWidth=logicalWidth/layout.uiScale;
   worldHeight=logicalHeight/layout.uiScale;
-  const platform=(streamMode||escortMode)&&config.environment?.platform;
-  deck=platform?ArcadeHUD.deckBounds(worldWidth,worldHeight,platform):null;
-  if(deck){
-    const dw=Math.ceil(deck.width)+12,dh=Math.ceil(deck.height)+16;
-    if(!deckTexture||deckTexture.width!==dw||deckTexture.height!==dh){
-      deckTexture=document.createElement('canvas');deckTexture.width=dw;deckTexture.height=dh;
-      const painter=deckTexture.getContext('2d');
-      ArcadeHUD.drawDeck(painter,dw,dh,platform);
-      if(streamMode){
-        const corner=Math.min(14,dw/8,dh/8);
-        painter.save();painter.globalCompositeOperation='destination-in';
-        painter.fillStyle='#fff';painter.beginPath();painter.moveTo(corner,0);
-        for(const [x,y] of [[dw-corner,0],[dw,corner],[dw,dh-corner],[dw-corner,dh],
-          [corner,dh],[0,dh-corner],[0,corner]])painter.lineTo(x,y);
-        painter.fill();painter.restore();
-      }
-    }
+  if(!sceneRenderer||resized){
+    sceneRenderer=ProceduralWorld.createRenderer(worldWidth,worldHeight,config.environment);
+    deck=ProceduralWorld.playPlane(sceneRenderer.bounds);
   }
   ctx.setTransform(width/worldWidth,0,0,height/worldHeight,0,0);
-  ctx.imageSmoothingEnabled=true;
+  ctx.imageSmoothingEnabled=false;
 }
-function drawMember(member,now,w,h){
-  const x=member.x*w,y=member.y*h,art=member.actor.art??member.actor.slot;
-  contactShadow(x,y,member.size*.31);
-  ctx.save();ctx.translate(x-member.size/2,y-member.size);
-  rimLight();
-  ArcadeHUD.drawEntitySprite(ctx,images[art],{theme:config.theme,slot:art,facing:member.walking&&member.side===0?-1:1},member.size,strideTime(now),
-    member.walking?'walk':passed?'celebrate':'idle');
-  ctx.restore();
-  const mark=member.actor.badge??member.actor.sample;
-  if(mark!==undefined){
-    ctx.save();ctx.translate(x+member.size*.21,y-member.size*.4);
-    ctx.fillStyle=mark?'#ffb883':'#fff1bc';ctx.strokeStyle='#152737';ctx.lineWidth=1.5;
-    ctx.beginPath();
-    if(mark===0)ctx.arc(0,0,member.size*.12,0,2*Math.PI);
-    else for(let k=0;k<=16;k++){
-      const radius=member.size*(k%2?.08:.16);
-      ctx[k?'lineTo':'moveTo'](Math.cos(k*Math.PI/8)*radius,Math.sin(k*Math.PI/8)*radius);
-    }
-    ctx.fill();ctx.stroke();ctx.restore();
-  }
-  if(member.sinceContact>=0 && member.sinceContact<670){
-    ctx.save();ctx.textAlign='center';ctx.font='bold 11px sans-serif';
-    ctx.fillStyle=member.correct?'#a3ffd3':'#ffcac1';ctx.strokeStyle='#102132';ctx.lineWidth=3;
-    const text=member.correct?'+1':'Mislabelled!',ty=y-20-member.sinceContact/60;
-    ctx.strokeText(text,x,ty);ctx.fillText(text,x,ty);ctx.restore();
-  }
+function drawWorldProp(item,x,y,now){
+  const descriptor=item.kind||item.style;
+  const visual=typeof descriptor==='object'?{...descriptor,...item}:item;
+  ProceduralSprites.drawProceduralProp(ctx,x,y,{item:visual,palette:config.environment.palette,sceneType:config.environment.sceneType,
+    accent:visual.accentColor||accent,image:sceneryImages.get(visual.sprite),now});
 }
-function drawFloorLandmarks(w,h,activity,glow){
-  const {checkpoint}=world.structures;
-  const platform=config.environment?.platform;
-  const c=deck?{floor:platform.deckFill,team0:platform.bayLeftAccent,team1:platform.bayRightAccent}:config.theme.palette||{};
-  ctx.save();ctx.font='bold 11px monospace';ctx.textAlign='center';
-  function pad(point,label,color){
-    const x=Math.round(point.x*w),y=Math.round(point.y*h);
-    const half=Math.round(Math.min(w*.12,Math.max(23,ctx.measureText(label).width/2+6)));
-    ctx.fillStyle=c.floor||'#283737';ctx.fillRect(x-half,y-3,half*2,11);
-    ctx.fillStyle=color;ctx.fillRect(x-half,y-4,half*2,2);
-    for(const end of [x-half,x+half-3])ctx.fillRect(end,y-4,3,12);
-    if(point.sprite||point.name||typeof point.style==='object')ArcadeHUD.drawScenery(ctx,point,x,y,sceneryImages.get(point.sprite),color);
-    ctx.save();ctx.globalAlpha=.35+.55*glow;ctx.strokeStyle=color;
-    if(point===checkpoint){ctx.beginPath();ctx.ellipse(x,y+2,15+glow,3+glow,0,0,Math.PI*2);ctx.stroke();}
-    else{ctx.fillStyle='#fff';ctx.fillRect(x+half-4,y-6,3,3);}
-    ctx.restore();
-    ctx.lineWidth=3;ctx.strokeStyle='#122126';ctx.fillStyle='#fff';
-    ctx.strokeText(label,x,y+20,w*.24);ctx.fillText(label,x,y+20,w*.24);
+function drawSpecimen(actor,x,y,size,now){
+  // The classifier's artwork follows its visible surface cue, just like its PNGs.
+  const slot=actor.art??actor.slot,name=config.theme.options?.[slot]||actor.label;
+  ProceduralSprites.drawProceduralEntity(ctx,x,y,{...ProceduralSprites.visualFor(config,slot),name,size,now});
+
+}
+function drawFloorLandmarks(w,h,activity,now){
+  const checkpoint=world.structures.checkpoint,platform=config.environment.platform;
+  const cx=checkpoint.x*w,cy=checkpoint.y*h,occupied=[],badges=[];
+  const roles=config.environment.fixtures;
+  if(roles.checkpoint && roles.checkpoint===floorPlan.checkpoint){
+    const options={...(typeof checkpoint.style==='object'?checkpoint.style:{}),...checkpoint,accent:checkpoint.accentColor||accent,now,kind:roles.checkpoint,active:activity.scan>0,
+      value:view.calibration?ProceduralSprites.calibrationFraction(view.calibration,sweepProgress(now)):view.range?view.range[0]/(view.range[1]||1):.5};
+    if(roles.checkpoint==='scanner')ProceduralSprites.drawScannerPad(ctx,cx,cy,options);
+    else ProceduralSprites.drawControlStation(ctx,cx,cy,options);
+    const destination={point:checkpoint,action:escortMode?'interact':'inspect'};
+    occupied.push({...ProceduralSprites.footprint(cx,cy,24,32),destination});
+    badges.push({x:cx,y:cy+15,label:view.checkpointLabel||roles.checkpoint.replace(/-/g,' ').toUpperCase(),destination});
   }
-  pad(checkpoint,'SCAN',activity.scan?'#fff':accent);
-  if(pilot?.traced && activity.scan){
-    ctx.fillStyle=accent;ctx.globalAlpha=activity.scan;
-    ctx.fillRect(checkpoint.x*w-19,checkpoint.y*h-4-(1-activity.scan)*48,38,2);
-    ctx.globalAlpha=1;
+  if(roles.choice && roles.choice===floorPlan.choice)for(const sign of signs()){
+    const x=sign.x*w,y=sign.y*h,side=sign.index%2;
+    const color=sign.accentColor||(side?platform.bayRightAccent:platform.bayLeftAccent)||accent;
+    ProceduralSprites.drawChoice(ctx,x,y,{...(typeof sign.style==='object'?sign.style:{}),...sign,role:roles.choice,name:sign.label,entity:ProceduralSprites.visualFor(config,side),side,accent:color,now,
+      icon:sceneryImages.get(sign.sprite)||(escortMode?images[side]:null)});
+    const destination={point:sign,action:'interact'};
+    occupied.push({...ProceduralSprites.footprint(x,y,24,44),destination});
+    if(escortMode && guideStep<0)occupied.push(ProceduralSprites.drawBayTally(ctx,x,y,view.bayCounts[side],now-targetPulse[side],color));
+    badges.push({x,y:y+15,bay:escortMode,label:(sign.index<2?'0'+(side+1)+' · ':'')+sign.label,destination});
   }
-  for(const sign of signs()){
-    const side=sign.index%2,primary=sign.index<2;
-    const name=primary && (guideStep>=0||view.range||view.training||view.instant)?view.names[side]:sign.label;
-    pad(sign,(primary?'0'+(side+1)+' · ':'')+name,activity.gates[side]>0?'#fff':(side?c.team1:c.team0)||accent);
+  for(const o of world.obstacles)occupied.push({...ProceduralSprites.footprint(o.x*w,o.y*h,20,36)});
+  return {badges,occupied};
+}
+function drawHardwareBadges(badges,occupied,w,h){
+  const bayLabels=[];
+  for(const {x,y,label,destination,bay} of badges.slice().sort((a,b)=>Number(!!b.bay)-Number(!!a.bay))){
+    const outer=sceneRenderer.bounds;
+    const bounds={...outer,x:outer.x-deck.x,y:outer.y-deck.y};
+    const box=ProceduralSprites.drawWorldLabel(ctx,x,y,label,bounds,bay?bayLabels:occupied,Math.max(130,outer.width*.4));
+    if(bay && box)occupied.push(box);
+    if(box)box.destination=destination;
   }
-  ctx.restore();
+  hardwareHits=occupied.filter(box=>box.destination);
 }
 function contactShadow(x,y,r){
   ctx.save();ctx.shadowColor='rgba(0,0,0,.35)';ctx.shadowBlur=3;
   ctx.fillStyle='rgba(0,0,0,0.32)';
   ctx.beginPath();ctx.ellipse(x,y,r,Math.max(2,r*.27),0,0,Math.PI*2);ctx.fill();ctx.restore();
 }
-let style,accent,handlerStyle,sceneryImages=new Map();
+let accent,handlerStyle,sceneryImages=new Map();
 function rimLight(){
   ctx.shadowColor=accent;ctx.shadowBlur=2;ctx.shadowOffsetX=-1;ctx.shadowOffsetY=-1;
 }
@@ -659,18 +632,11 @@ function paint(now){
     ctx.translate(Math.sin(now*.09)*amplitude,Math.cos(now*.12)*amplitude*.6);
   }
   if(feedback&&now-feedback.start>=700)feedback=null;
-  const zoom=Math.max(w/scenery.width,worldHeight/scenery.height);
-  const sw=scenery.width*zoom,sh=scenery.height*zoom;
-  ArcadeEnvironment.blit(ctx,scenery,(w-sw)/2,(worldHeight-sh)/2,sw,sh);
-  if(land)ArcadeEnvironment.blit(ctx,land,0,0,w,worldHeight);
-  (config.theme.environment?.props||[]).forEach((prop,i)=>{
-    if(typeof prop==='object')ArcadeHUD.drawScenery(ctx,prop,w*(i%2?.92:.08),worldHeight*(.3+.10*Math.floor(i/2)),sceneryImages.get(prop.sprite),accent);
-  });
-  if(deck)ctx.drawImage(deckTexture,deck.x-5,deck.y-5);
-  if((streamMode||escortMode)&&config.environment)ArcadeHUD.drawClimate(ctx,w,worldHeight,now,config.environment,deck);
-  else ArcadeHUD.drawAtmosphere(ctx,w,worldHeight,now,config.theme);
+  sceneRenderer.draw(ctx,now);
+  ArcadeHUD.drawClimate(ctx,w,worldHeight,now,config.environment,deck);
   for(const wave of waves)ArcadeHUD.drawWave(wave.ctx,wave.jagged,now);
   ctx.translate(deck?.x||0,floorTop());
+  for(const {item,x,y} of world.scenery)drawWorldProp(item,x*mapWidth(),y*h,now);
   if(streamMode){pipelineFrame(Math.max(0,Math.min(.1,(now-frameTime)/1000)),now);frameTime=now;ctx.restore();return;}
   let driven=null;
   if(pilot && (guideStep>=0 || !view.field && !view.done)){
@@ -689,17 +655,16 @@ function paint(now){
   }
   frameTime=now;
   const actors=guideStep>=0?practiceActors:view.actors||view.names.slice(0,2).map((label,slot)=>({slot,label}));
-  const playWidth=w;
+  const playWidth=mapWidth();
   const columns=Math.min(actors.length,Math.max(1,Math.floor(playWidth/85)));
   const rows=Math.ceil(actors.length/columns);
   const mw=mapWidth(),{entry:door,checkpoint}=world.structures;
   const lanes=view.lanes?.length||2;
-  const group=cohort.frame(now,lanes);
   const entries=[], trails=[];
   const controlled=actors.findIndex(a=>!a.station);
-  let doorwayMotion=0;
   hits=[];
-  actors.forEach((actor,i)=>{
+  const calibration=guideStep<0 && view.calibration;
+  if(!calibration)actors.forEach((actor,i)=>{
     const effect=feedback?.actor===i&&!feedback.detached?feedback:null;
     const {slot,station}=effect?.entity||actor;
     const vx=station?0:(i%2?-1:1),age=Math.max(0,now-arrival);
@@ -718,38 +683,18 @@ function paint(now){
     const bay=flying && ArcadeWorld.zone(world,flying.side);
     const t=flying?Math.min(1,flying.age/1000):0,travel=t*t*(3-2*t);
     const point=specimen && flying?{x:checkpoint.x+(bay.x-checkpoint.x)*travel,y:checkpoint.y+(bay.y-checkpoint.y)*travel}:specimen && escortMode?pilot.specimen():specimen && driven?driven:ArcadeWorld.position(path,elapsed);
-    if(!station && guideStep<0 && !view.field && (!specimen && age<path.duration)){
-      const distance=Math.hypot((point.x-door.x)*20,(point.y-door.y)*12);
-      doorwayMotion=Math.max(doorwayMotion,Math.min(1,Math.max(0,2-distance)));
-    }
     if(!specimen&&!station&&guideStep<0)trails.push(...ArcadeWorld.trail(path,elapsed));
-    const x=effect?.x??point.x*mw,y=effect?.y??(point.y*h-11);
+    const x=Math.max(0,Math.min(mw,effect?.x??point.x*mw));
+    const y=Math.max(0,Math.min(h,effect?effect.y+11:point.y*h))-11;
     hits[i]={x,y,...actor};
-    entries.push({x,footY:y+11,draw:()=>drawActor(specimen&&flying?flying.actor:actor,i,effect,x,y,age,specimen&&driven&&!escortMode?driven.facing:vx,specimen&&!escortMode&&driven?driven.moving:!specimen&&!station&&guideStep<0&&elapsed<path.duration)});
+    if(!station && !(flying?.arrived && specimen))entries.push({x,footY:y+11,draw:()=>drawActor(specimen&&flying?flying.actor:actor,i,effect,x,y,age,specimen&&driven&&!escortMode?driven.facing:vx,specimen&&!escortMode&&driven?driven.moving:!specimen&&!station&&guideStep<0&&elapsed<path.duration)});
   });
-  if(escortMode){
-  const handler=driven||{...pilot.pos(),facing:1,moving:false};
-  const hx=handler.x*mw,hy=handler.y*h;
-  entries.push({footY:hy,draw:()=>{
-    contactShadow(hx,hy,11+Math.sin(now*.003)*.6);
-    ArcadeHUD.drawHandler(ctx,hx,hy,handler,handlerStyle,accent,now);
-  }});
+  if(escortMode || calibration){
+    const handler=driven||{...(pilot?.pos()||door),facing:1,moving:false};
+    const hx=handler.x*mw,hy=handler.y*h;
+    entries.push({footY:hy,draw:()=>ProceduralSprites.drawHandlerAvatar(ctx,hx,hy,{...handler,style:handlerStyle,accent,now})});
   }
-  if(handoff){
-    const t=Math.min(1,Math.max(0,(now-handoff.start)/300));
-    const x=(handoff.from.x+(handoff.to.x-handoff.from.x)*t)*mw;
-    const y=(handoff.from.y+(handoff.to.y-handoff.from.y)*t)*h;
-    const actor=handoff.actor;
-    if(t>=1)handoff=null;
-    else entries.push({footY:y,draw:()=>drawActor(actor,0,null,x,y-11,1000,1,false)});
-  }
-  if(guideStep<0){
-    for(const member of group.actors){
-      trails.push(...member.trails);
-      entries.push({x:member.x*mw,footY:member.y*h,draw:()=>drawMember(member,now,mw,h)});
-    }
-  }
-  for(const o of world.obstacles)entries.push({footY:(o.y+o.h/2)*h,draw:()=>o.sprite||o.name||o.primaryColor||!['crate','pillar','desk','boulder','tree'].includes(o.kind)?ArcadeHUD.drawScenery(ctx,o,o.x*mw,o.y*h,sceneryImages.get(o.sprite),accent):ArcadeEnvironment.solid(ctx,o,mw,h,accent,style)});
+  for(const o of world.obstacles)entries.push({footY:(o.y+o.h/2)*h,draw:()=>drawWorldProp(o,o.x*mw,o.y*h,now)});
   track=track.filter(m=>now-m.time<450);
   for(const m of track){
     const alpha=1-(now-m.time)/450;
@@ -759,35 +704,30 @@ function paint(now){
     }else ArcadeEnvironment.drawTrail(ctx,[{...m,alpha}],WorldEngine.surfaceAt(world,m),mw,h);
   }
   ArcadeEnvironment.drawTrail(ctx,trails,world.surface,mw,h);
-  const activity=ArcadeHUD.structureActivity(now,scanTime,group.actors,lanes);
+  const activity=ArcadeHUD.structureActivity(now,scanTime,[],lanes);
   for(let side=0;side<2;side++)activity.gates[side]=Math.max(activity.gates[side]||0,1-(now-targetPulse[side])/350);
-  activity.spawn=ArcadeHUD.spawnOpening(now,spawnUntil)*doorwayMotion;
-  const cutoff=view.range?view.range[0]/(view.range[1]||1):.5;
-  const fixture=part=>ArcadeEnvironment.drawFixtures(ctx,mw,h,world,config.archetype,style,accent,activity,hover,lowProfile,now,cutoff,part);
-  if(!deck){fixture('floor');fixture('entry');}
-  const phase=ArcadeHUD.ambientPhase(now);
-  ArcadeHUD.drawConduits(ctx,mw,h,world.structures,phase,accent);
-  drawFloorLandmarks(mw,h,activity,phase.glow);
-  if(world.structures.entry.sprite||world.structures.entry.name||typeof world.structures.entry.style==='object'){
-    const entry=world.structures.entry;ArcadeHUD.drawScenery(ctx,entry,entry.x*mw,entry.y*h,sceneryImages.get(entry.sprite),accent);
+  const {badges,occupied}=drawFloorLandmarks(mw,h,activity,now);
+  if(calibration){
+    const outer=sceneRenderer.bounds;
+    const handler=pilot?.pos()||door;
+    occupied.push(ProceduralSprites.footprint(handler.x*mw,handler.y*h,14,39));
+    ProceduralSprites.drawCalibration(ctx,mw,h,calibration,sweepProgress(now),now,accent,occupied,{...outer,x:outer.x-deck.x,y:outer.y-deck.y});
   }
-  for(const vent of world.hazards)ArcadeHUD.drawVent(ctx,vent,mw,h,accent,now,sceneryImages.get(vent.sprite));
-  if(pilot?.tethered){
+  if(escortMode && pilot?.tethered){
     const item=pilot.specimen();
-    ctx.save();ctx.strokeStyle=accent;ctx.globalAlpha=.7;ctx.shadowColor=accent;ctx.shadowBlur=3;
-    ctx.beginPath();ctx.moveTo(pilot.pos().x*mw,pilot.pos().y*h-14);ctx.lineTo(item.x*mw,item.y*h-12);ctx.stroke();ctx.restore();
+    ProceduralSprites.drawTether(ctx,pilot.pos().x*mw,pilot.pos().y*h-14,item.x*mw,item.y*h-12,handlerStyle,accent);
   }
   ArcadeHUD.paintByDepth(entries);
+  drawHardwareBadges(badges,occupied,mw,h);
   if(flying){
     const hit=hits[controlled],bay=ArcadeWorld.zone(world,flying.side);
-    ArcadeHUD.drawPrediction(ctx,hit.x,hit.y-75,flying,bay.x*mw,bay.y*h,impact);
+    ArcadeHUD.drawPrediction(ctx,hit.x,Math.min(hit.y-100,bay.y*h-112),flying,bay.x*mw,bay.y*h,impact,sceneRenderer.bounds.x-deck.x,sceneRenderer.bounds.width);
   }
   const target=interactionTarget();
   let hint=escortMode&&view.training&&guideStep<0?'Approach scanner to inspect.':objective;
   if(target){
     const tx=target.point.x*mw,ty=target.point.y*h-(target.type==='pad'?77:36);
-    ctx.save();ctx.textAlign='center';ctx.font='bold 11px monospace';ctx.fillStyle='#122126';
-    ctx.fillRect(tx-12,ty-11,24,14);ctx.fillStyle='#fff';ctx.fillText('[E]',tx,ty);ctx.restore();
+    ProceduralSprites.drawWorldLabel(ctx,tx,ty-11,'[E]',{width:mw,height:h},occupied);
     hint=target.type==='bay'&&!pilot.tethered?target.hint:'[E] '+target.hint;
   }else if(pilot?.tethered)hint='Escort the item to a destination bay.';
   else if(!escortMode&&pilot&&guideStep<0&&!view.field&&!view.done){
@@ -799,11 +739,14 @@ function paint(now){
 
   if(feedback)ArcadeHUD.drawCallout(ctx,feedback,now);
   ctx.restore();
-  if(!deck&&!lowProfile)ArcadeEnvironment.foreground(ctx,w,worldHeight,config.theme);
 
   function drawActor(actor,i,effect,x,y,age,vx,walking){
     const {slot}=effect?.entity||actor;
     const entity=effect?.entity||actor;
+    if(!escortMode && driven && i===controlled){
+      ProceduralSprites.drawHandlerAvatar(ctx,x,y+11,{...driven,style:handlerStyle,accent,now});
+      return;
+    }
     if(!entity.station && entity.aura!==undefined){
       const blink=.5+.5*Math.sin(now/(entity.aura?100:400));
       ctx.fillStyle=entity.aura?'#ffac60':'#89e3ed';
@@ -811,15 +754,19 @@ function paint(now){
       if(entity.aura||blink>.5)ctx.fillRect(x-18,y-28,2,2);
     }
     const pose=ArcadeHUD.pose(now,i,vx,age,effect,walking?strideTime(now):now*.23);
-    contactShadow(x,y+11,14*pose.shadow);
-    ctx.save();ctx.translate(x+pose.dx,y+11+pose.dy);ctx.rotate(pose.tilt);ctx.scale(pose.sx,pose.sy);
-    rimLight();
-    const art=(effect?.entity||actor).art??slot;
-    const image=images[art],framed=image?.naturalHeight===128;
-    const size=84;
-    ctx.translate(-size/2,-size*(framed?116/128:1));
-    ArcadeHUD.drawEntitySprite(ctx,image,{theme:config.theme,slot:art},size,strideTime(now),passed?'celebrate':walking?'walk':'idle');
-    ctx.restore();
+    const art=entity.art??slot,image=images[art];
+    if(image){
+      contactShadow(x,y+11,14*pose.shadow);
+      ctx.save();ctx.translate(x+pose.dx,y+11+pose.dy);ctx.rotate(pose.tilt);ctx.scale(pose.sx,pose.sy);
+      rimLight();
+      const size=68;
+      ctx.translate(-size/2,-size*(image.naturalHeight===128?116/128:1));
+      ArcadeHUD.drawEntitySprite(ctx,image,{theme:config.theme,slot:art},size,strideTime(now),passed?'celebrate':walking?'walk':'idle');
+      ctx.restore();
+    }else{
+      contactShadow(x,y+11,11);
+      drawSpecimen(entity,x+pose.dx,y+11+pose.dy,36,now);
+    }
     if(entity.badge!==undefined){
       ctx.save();ctx.translate(x+10,y-4+pose.dy);ctx.fillStyle='#fff1bc';ctx.strokeStyle='#152737';ctx.lineWidth=2;
       ctx.beginPath();
@@ -848,16 +795,16 @@ function paint(now){
 async function start(data,path){
   if(data.archetype==='orbit')data={...data,archetype:'classifier'};
   if(data.archetype==='classifier')data=classifierPresentation(data);
-  if(data.archetype==='sorter')data=sorterPresentation(data);
+  else if(data.archetype==='sorter')data=sorterPresentation(data);
+  else data={...data,environment:ProceduralWorld.environment(data)};
   const id=++generation;
   const physicalArt=data.world_physics||{};
   const props=data.theme.environment?.props||[];
-  const urls=new Set([...props,...(physicalArt.obstacles||[]),...(physicalArt.hazards||[]),...Object.values(physicalArt.structures||{})]
-    .map(v=>v.sprite).filter(url=>/^assets\/[A-Za-z0-9_-]+\.png$/.test(url)));
-  const [loaded,background,art]=await Promise.all([
+  const urls=new Set([...props,...(physicalArt.obstacles||[]),physicalArt.structures?.leftTarget,physicalArt.structures?.rightTarget]
+    .map(v=>v?.sprite||v?.kind?.sprite).filter(url=>/^assets\/[A-Za-z0-9_-]+\.png$/.test(url)));
+  const [loaded,art,plans]=await Promise.all([
     ArcadeSprites.preload(data.theme,path),
-    ArcadeSprites.loadImage(data.theme.backgroundImage||data.theme.backgroundSprite,path),
-    Promise.all(Array.from(urls,async url=>[url,await ArcadeSprites.loadImage(url,path)]))
+    Promise.all(Array.from(urls,async url=>[url,await ArcadeSprites.loadImage(url,path)])),floorPlans
   ]);
   let physical=data.world_physics;
   if(!physical){
@@ -865,47 +812,34 @@ async function start(data,path){
     physical=ArcadeWorld.forLegacyConfig(data,baseline.world_physics,materials);
   }
   if(id!==generation)return;
+  floorPlan=plans[data.archetype];
+  data.environment.layoutStyle??=floorPlan.layoutStyle;
+  data.environment.fixtures??=Object.fromEntries(Object.entries(floorPlan).filter(([k])=>['checkpoint','choice','nodes'].includes(k)));
+  const composition=Object.values(plans).find(p=>p.layoutStyle===data.environment.layoutStyle)||floorPlan;
   sceneryImages=new Map(art);
   resumeGame();streamMode=data.archetype==='sorter';flight=null;auditOpened=false;escortMode=data.archetype==='classifier';lastChoice=null;
-  lowProfile=Boolean(background?.naturalWidth);
-  world=WorldEngine.project(data.tilemap||WorldEngine.legacyMap(physical,tier),physical,lowProfile,
-    streamMode||escortMode?tier:null,streamMode&&tier>=2?2:undefined);
-  if(streamMode)world.hazards=world.hazards.slice(0,1);
-  pilot=(escortMode||streamMode)?WorldEngine.controller(world):null;
-  handoff=null;held.clear();track=[];frameTime=gameNow();hover=null;entryPaths.clear();
-  scenery=document.createElement('canvas');scenery.width=background?.naturalWidth||560;scenery.height=background?.naturalHeight||245;
-  const painter=scenery.getContext('2d');
-  if(background?.naturalWidth)ArcadeEnvironment.backdrop(painter,scenery.width,scenery.height,background);
-  else ArcadeEnvironment.drawArenaBackground(painter,scenery.width,scenery.height,data.theme);
-  const shade=painter.createLinearGradient(0,0,0,scenery.height);
-  shade.addColorStop(0,'rgba(7,13,28,.22)');shade.addColorStop(.48,'rgba(7,13,28,0)');
-  shade.addColorStop(1,'rgba(7,13,28,.24)');painter.fillStyle=shade;
-  painter.fillRect(0,0,scenery.width,scenery.height);
-  style=ArcadeEnvironment.structureStyle(data.theme);
-  handlerStyle=ArcadeHUD.handlerStyle(data.theme);
-  if(lowProfile){
-    const props=(data.theme.environment?.props||[]).filter(p=>['trees','barrels','crates'].includes(p));
-    world.obstacles.forEach((obstacle,i)=>{
-      obstacle.sceneryProp=props.length ? props[i%props.length] : (world.surface.type==='grass'?'trees':'crates');
-    });
-  }
-  accent=data.theme.environment?.accent_color||data.theme.accent||'#84dacc';
-  deckTexture=null;land=null;
-  if(!lowProfile&&!((streamMode||escortMode)&&data.environment?.platform)){
-    land=document.createElement('canvas');land.width=560;land.height=300;
-    ArcadeEnvironment.ground(land.getContext('2d'),land.width,land.height,data.theme);
-  }
+  const legacyScenery=!streamMode&&!escortMode&&Boolean(data.theme.backgroundImage||data.theme.backgroundSprite);
+  const board=streamMode?createRound(data,tier):null;
+  const hardware=board?Object.keys(board.fixtures).map(id=>board.state.points[id]):[];
+  world=WorldEngine.project(data.tilemap||WorldEngine.legacyMap(physical,tier),physical,legacyScenery,
+    tier,streamMode&&tier>=2?2:undefined,{...composition,hardware,anchors:data.environment.anchors||composition.anchors});
+  world.scenery=WorldEngine.placeScenery(props,world,hardware);
+  pilot=(escortMode||streamMode||data.archetype==='threshold')?WorldEngine.controller(world,undefined,data.archetype):null;
+  held.clear();track=[];frameTime=gameNow();entryPaths.clear();
+  handlerStyle=ProceduralSprites.avatarStyle(data);sweepStart=-Infinity;
+  accent=data.environment.palette?.accentGlow||data.theme.environment?.accent_color||data.theme.accent||'#84dacc';
+  deck=null;sceneRenderer=null;hardwareHits=[];
   scanTime=-Infinity;targetPulse.fill(-Infinity);savedPilot=null;
-  reported=false;passed=false;feedback=null;hits=[];config=data;configPath=path;images=loaded;cohort=ArcadeHUD.createCohort(world);round=streamMode?createRound(data,tier):withFieldTest(createRound(data));arrival=gameNow();
+  reported=false;passed=false;feedback=null;hits=[];config=data;configPath=path;images=loaded;round=board||withFieldTest(createRound(data));arrival=gameNow();
   lines=streamMode?[]:ArcadeNarrator.lines(data);practiceActors=ArcadeNarrator.actors(data).map(a=>({...a,station:true}));
-  practiceActors.push({...practiceActors[0],station:false,slot:2,art:0});guideStep=ArcadeTutorial.has(gameId)||params.get('transition')==='1'?-1:0;spawnUntil=guideStep<0?arrival+500:-Infinity;
+  practiceActors.push({...practiceActors[0],station:false,slot:2,art:0});guideStep=ArcadeTutorial.has(gameId)||params.get('transition')==='1'?-1:0;
   if(streamMode){
     lines=[
       'Move with WASD, arrows or click the deck. Read NEXT 1 and NEXT 2 before packets reach A.',
       'Press E or Space beside a switch. Send low carriers to '+data.theme.coreALabel+', high carriers to '+data.theme.coreBLabel+' and jagged noise to '+data.theme.sinkLabel+'.',
       'Turn FLT on for dirty carriers. Five heat in either core overloads the board.'
     ];
-    if(tier>=2)lines.push('Route right from A to reach splitter C. Press E beside the vent to stop its push.');
+    if(tier>=2)lines.push('Route right from A to reach splitter C.');
     if(tier>=3)lines.push('Engage INV when the carrier shifts to restore the original bands.');
     if(!tutorialMode)guideStep=-1;
   }
@@ -923,13 +857,16 @@ function pointerDestination(e){
   if(!round||!layout||pausedAt!==null||!startScreen.hidden)return null;
   const b=canvas.getBoundingClientRect(),x=(e.clientX-b.left)*worldWidth/b.width-(deck?.x||0),y=(e.clientY-b.top)*worldHeight/b.height-floorTop();
   const coord={x:x/mapWidth(),y:y/floorHeight()};
+  const hardware=hardwareHits.filter(box=>x>=box.x&&x<box.x+box.width&&y>=box.y&&y<box.y+box.height).sort((a,b)=>
+    Math.hypot(a.destination.point.x-coord.x,a.destination.point.y-coord.y)-Math.hypot(b.destination.point.x-coord.x,b.destination.point.y-coord.y))[0];
+  if(hardware)return hardware.destination;
   if(streamMode){
-    if(coord.x<0||coord.y<0||coord.x>1||coord.y>1)return null;
-    const hardware=Object.keys(round.state.switches).map(id=>({x:round.state.points[id][0],y:round.state.points[id][1]}));
-    const target=WorldEngine.nearby(coord,[...hardware,...world.hazards]);
+    if(coord.x<0||coord.y<0||coord.x>=1||coord.y>=1)return null;
+    const hardware=Object.keys(round.state.switches).filter(id=>round.fixtures[id]).map(id=>({x:round.state.points[id][0],y:round.state.points[id][1]}));
+    const target=WorldEngine.nearby(coord,hardware);
     return {point:target||coord,action:target?'interact':''};
   }
-  const hit=hits.find(h=>Math.abs(x-h.x)<25 && y>=h.y-50 && y<=h.y+11);
+  const hit=hits.find(h=>Math.abs(x-h.x)<35 && y>=h.y-65 && y<=h.y+11);
   const sign=signs().filter(s=>Math.abs(x-s.x*mapWidth())<Math.max(25,mapWidth()*.055) && y-s.y*floorHeight()>-12 && y-s.y*floorHeight()<24)
     .sort((a,b)=>Math.abs(coord.y-a.y)-Math.abs(coord.y-b.y))[0];
   if(sign)return {point:sign,action:'interact'};
@@ -937,11 +874,11 @@ function pointerDestination(e){
   if(hit && !hit.station)return {point:hit===hits.find(h=>!h.station)?world.structures.checkpoint:{x:hit.x/mapWidth(),y:(hit.y+11)/floorHeight()},action:'inspect'};
   }
   if(escortMode && hit && hit===hits.find(h=>!h.station) && !pilot.tethered)return {point:world.structures.checkpoint,action:'interact'};
-  if(hit?.station)return {point:ArcadeWorld.zone(world,hit.slot),action:'interact'};
+  if(hit?.station && signs()[hit.slot])return {point:signs()[hit.slot],action:'interact'};
   if(coord.y<0||coord.y>=1||coord.x<0||coord.x>=1)return null;
   const target=ArcadeWorld.targetAt(world,coord);
-  if(target==='checkpoint')return {point:world.structures.checkpoint,action:escortMode?'interact':'inspect'};
-  if(target!==null)return {point:ArcadeWorld.zone(world,target),action:'interact'};
+  if(target==='checkpoint' && config.environment.fixtures.checkpoint===floorPlan.checkpoint)return {point:world.structures.checkpoint,action:escortMode?'interact':'inspect'};
+  if(Number.isInteger(target) && signs()[target])return {point:signs()[target],action:'interact'};
   return {point:coord,action:''};
 }
 canvas.onpointermove=e=>{canvas.style.cursor=pointerDestination(e)?'pointer':'default';};
@@ -952,7 +889,7 @@ canvas.onclick=e=>{
 function showGuide(){
   if(streamMode){held.clear();guideStep=0;render();return;}
   if(guideStep<0)savedPilot=pilot;
-  pilot=escortMode?WorldEngine.controller(world):null;handoff=null;feedback=null;held.clear();hits=[];track=[];guideStep=0;spawnUntil=-Infinity;emit('hint_shown');render();
+  pilot=escortMode?WorldEngine.controller(world,undefined,config.archetype):null;feedback=null;held.clear();hits=[];track=[];guideStep=0;emit('hint_shown');render();
 }
 $('help').onclick=showGuide;
 $('continue').onclick=()=>{if(streamMode&&guideStep<lines.length-1){guideStep++;render();}else if(streamMode)finishGuide();else submit();};

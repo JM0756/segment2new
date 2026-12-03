@@ -4,9 +4,11 @@ from pathlib import Path
 from jsonschema import Draft202012Validator
 
 HERE = Path(__file__).resolve().parent
-SCHEMA = json.loads((HERE / "config_schema.json").read_text())
+sys.path.insert(0, str(HERE.parents[2]))
+from generator.schemas import level_schema
 
-SCHEMA["properties"]["world_physics"] = json.loads((HERE.parents[1] / "world_physics.schema.json").read_text())
+SCHEMA = level_schema(HERE)
+
 
 def validate(config):
     errors = [e.message for e in Draft202012Validator(SCHEMA).iter_errors(config)]

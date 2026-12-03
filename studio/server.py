@@ -105,6 +105,8 @@ def _catalog(include_versions=False):
         folder = ROOT / 'generated' / game
         legacy = ROOT / "generated" / "Orbit-Patrol"
         configs = [source/'default.json', source/'level2.json', source/'level3.json', *folder.glob('*.json')]
+        if game not in ('Feature-Classifier','Signal-Sorter'):
+            configs = [path for path in configs if path.parent != source]
         configs.extend(path for path in folder.glob('*/*_L[123].json') if re.fullmatch('[0-9a-f]{32}',path.parent.name))
         if game == "Feature-Classifier":
             configs.extend(sorted(legacy.glob("*.json")))
@@ -174,6 +176,11 @@ def image_path(config_path, url):
 def copy_art(config, original_path, directory, prefix=''):
     theme = config['theme']
     for slot,url in list(artwork(config)):
+        if slot == 'background':
+            theme.pop('backgroundImage', None)
+            theme.pop('backgroundSprite', None)
+            theme.get('sprites', {}).pop('background_asset', None)
+            continue
         relative = f'assets/{prefix}{slot}.png'
         target = directory/relative
         target.parent.mkdir(exist_ok=True)
@@ -184,16 +191,21 @@ def copy_art(config, original_path, directory, prefix=''):
             with Image.open(BytesIO(base64.b64decode(encoded,validate=True))) as image:
                 image.convert('RGBA').save(target,format='PNG')
         else:
-            shutil.copyfile(image_path(original_path,url),target)
+            source = image_path(original_path,url)
+            if not source.is_file():
+                theme.pop(slot+'Sprite', None)
+                theme.get('sprites', {}).pop(slot+'_asset', None)
+                continue
+            shutil.copyfile(source,target)
         theme[slot+'Sprite'] = relative
-        if slot == 'background':
-            theme.pop('backgroundImage',None)
-        else:
-            theme.setdefault('sprites', {})[slot+'_asset'] = relative
+        theme.setdefault('sprites', {})[slot+'_asset'] = relative
 
     for item in scenery_items(config):
         if item.get('sprite'):
             source = image_path(original_path,item['sprite'])
+            if not source.is_file():
+                item.pop('sprite')
+                continue
             relative = 'assets/'+prefix+source.name
             target = directory/relative
             target.parent.mkdir(exist_ok=True)

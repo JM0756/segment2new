@@ -26,7 +26,7 @@
     "success": "Wave cleared.",
     "failure": "Core overloaded.",
     "hintLabel": "Hint",
-    "hint": "Set splitter C before the next packet arrives. Toggle the floor vent to clear your path.",
+    "hint": "Set splitter C before the next packet arrives.",
     "options": [
       "Low carrier",
       "High carrier"

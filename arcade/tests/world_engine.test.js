@@ -74,7 +74,23 @@ test('generated scenery does not acquire synthetic props on the left border',()=
   assert.ok(scene.grid.every(row=>!row.startsWith('#')));
 });
 
-test('the classifier has open onboarding and collision-safe hazards in later tiers',()=>{
+test('the branched relay stages leave room for two solids clear of the live terminals',()=>{
+  const plan=require('../floor_plans.json').sorter;
+  const {conduitWave}=require('../Signal-Sorter/source/game_logic');
+  for(const tier of [2,3]){
+    const cfg=require('../Signal-Sorter/source/level'+tier+'.json');
+    const hardware=Object.values(conduitWave(tier,[0,1],1).state.points);
+    const map=engine.project(cfg.tilemap,cfg.world_physics,false,tier,2,{...plan,hardware});
+    assert.equal(map.obstacles.length,2);
+    const [a,b]=map.obstacles;
+    assert.ok(Math.hypot(a.x-b.x,a.y-b.y)>=.22);
+    for(const o of map.obstacles)for(const [x,y] of hardware){
+      assert.ok(Math.abs(o.x-x)>.12 || Math.abs(o.y-y)>.16);
+    }
+  }
+});
+
+test('the classifier has open onboarding and separated obstacles in later tiers',()=>{
   const fs=require('node:fs'),path=require('node:path'),base=path.resolve(__dirname,'..');
   {
     const name='Feature-Classifier';
@@ -82,7 +98,7 @@ test('the classifier has open onboarding and collision-safe hazards in later tie
       const cfg=require(path.join(base,name,'source',tier===1?'default.json':'level'+tier+'.json'));
       for(const generated of [false,true]){
         const map=engine.project(cfg.tilemap,cfg.world_physics,generated,tier);
-        assert.equal(map.obstacles.length,tier-1);assert.equal(map.hazards.length,tier-1);
+        assert.equal(map.obstacles.length,tier-1);assert.deepEqual(map.hazards,[]);
         for(const obstacle of map.obstacles){
           const start={x:obstacle.x-.9/20,y:obstacle.y};
           const p=engine.controller(map,start);
@@ -92,44 +108,10 @@ test('the classifier has open onboarding and collision-safe hazards in later tie
           const slide=move(p,1,1,.10);
           assert.ok(slide.y>start.y && slide.x<=obstacle.x-.69/20);
         }
-        for(const v of map.hazards){
-          assert.equal(engine.nearby(v,Object.values(map.structures)),null);
-          assert.equal(engine.nearby(v,map.obstacles),null);
-          const pushed=move(engine.controller(map,v),0,0,.25);
-          assert.ok((pushed.y-v.y)*v.dy>0);
-          v.active=false;
-          const still=move(engine.controller(map,v),0,0,.25);
-          assert.equal(still.y,v.y);
-          v.active=true;
+        if(map.obstacles.length===2){
+          const [a,b]=map.obstacles;assert.ok(Math.hypot(a.x-b.x,a.y-b.y)>=.22);
         }
       }
     }
   }
-});
-
-test('classifier vent acceleration follows the full directed corridor and vanishes when off',()=>{
-  for(const tier of [2,3]){
-    const map=engine.project(config.tilemap,config.world_physics,false,tier);
-    for(const vent of map.hazards){
-      const inside=engine.flowPoint(vent,2,.3);
-      const pilot=engine.controller(map,inside);
-      const first=pilot.step(0,0,.016),next=pilot.step(0,0,.016);
-      assert.ok(next.vy*vent.dy>first.vy*vent.dy && first.vy*vent.dy>0);
-      for(const [along,across] of [[-.1,0],[vent.length+.1,0],[2,vent.width/2+.1]]){
-        const outside=engine.flowPoint(vent,along,across);
-        assert.equal(engine.controller(map,outside).step(0,0,.05).vy,0);
-      }
-      vent.active=false;
-      assert.equal(engine.controller(map,inside).step(0,0,.05).vy,0);
-      assert.ok(Math.abs(pilot.step(0,0,.05).vy)<Math.abs(next.vy));
-    }
-  }
-});
-
-test('custom vent uses authored position and unit flow direction on the projected deck',()=>{
-  const engine=require('../world_engine'),config=require('../Feature-Classifier/source/level2.json');
-  const physical={...config.world_physics,hazards:[{name:'misting_vent',x:.32,y:.73,dx:.5,dy:-.5,primaryColor:'#674521'}]};
-  const [vent]=engine.project(config.tilemap,physical,false,2).hazards;
-  assert.equal(vent.name,'misting_vent');assert.equal(vent.x,.32);assert.equal(vent.y,.73);
-  assert.ok(Math.abs(Math.hypot(vent.dx,vent.dy)-1)<1e-8 && vent.dy<0);
 });
