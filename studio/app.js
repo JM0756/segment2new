@@ -28,6 +28,7 @@ function setComposerMode(edit){
   $('reviseGame').setAttribute('aria-pressed',String(revising));
   $('reviseGame').disabled=!active||!targetPath;
   $('game').disabled=revising;
+  if(!revising && !$('game').value)$('game').value='Feature-Classifier';
   if(revising)$('game').value=active.game;
   $('theme').placeholder=revising?'Describe a change to the active game...':'Describe a new game to generate...';
 }
@@ -205,8 +206,9 @@ async function libraryRequest(endpoint,method,game,path){
   if(!response.ok||!result.ok)throw Error(result.error||'The library could not be updated.');
   return result;
 }
+const featuredGames=['Feature-Classifier','Signal-Sorter'];
 function cards(){
-  const library=items.filter(i=>concepts[i.game]&&!saved(i));
+  const library=items.filter(i=>featuredGames.includes(i.game)&&!saved(i));
   $('catalog').replaceChildren(...library.map(i=>{
     const [cat,title,desc]=concepts[i.game]||['ML arcade',i.game,'Play the interactive activity.','#aadbd7'];
     const file=Object.values(i.levels)[0],b=button('Play '+title,()=>resultCard(i,file,turn('assistant')));b.textContent='';b.className='card game-card';
@@ -244,8 +246,8 @@ async function refresh(){
   const r=await fetch('/api/catalog');if(!r.ok)throw Error('Unable to load the game library.');
   const catalog=await r.json();items=catalog.items;$('model').textContent='FreeLLMAPI / '+catalog.health.model;cards();
   const selected=$('game').value;
-  $('game').replaceChildren(...[...new Set(items.map(i=>i.game))].map(g=>new Option(concepts[g]?.[1]||g,g)));
-  if(selected)$('game').value=selected;
+  $('game').replaceChildren(...featuredGames.filter(g=>items.some(i=>i.game===g)).map(g=>new Option(concepts[g]?.[1]||g,g)));
+  if(featuredGames.includes(selected))$('game').value=selected;
 }
 async function send(e,revise=revising){
   e.preventDefault();

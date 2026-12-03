@@ -22,7 +22,8 @@ const ProceduralWorld = (() => {
     platform.borderAccent ??= (env.sceneType||env.palette?null:room.accent_color) || colors.accentGlow;
     platform.bayLeftAccent ??= t.palette?.team0 || '#77d6cc';
     platform.bayRightAccent ??= t.palette?.team1 || '#f2ab79';
-    return {...env, sceneType, platform};
+    const architecture={classifier:'specimen_bay',sorter:'relay_array'}[config.archetype]||env.architecture;
+    return {...env, architecture, sceneType, platform};
   }
   const round = Math.round;
   function rect(ctx, color, x, y, w, h) {
@@ -211,6 +212,24 @@ const ProceduralWorld = (() => {
     rect(ctx,gradient,0,0,w,h);
     const horizon=geometry(w,h,env).y;
     (scenes[env.sceneType]||lab)(ctx,w,env.layoutStyle?round(h*.72+horizon*.8):h,p);
+    if(env.architecture==='relay_array'){
+      // Offset silhouettes give the far antenna bank depth behind the deck.
+      for(const [u,scale] of [[.09,1],[.32,.52],[.72,.65],[.91,.9]]){
+        const x=w*u,base=horizon+8,size=Math.min(h*.25,w*.1)*scale;
+        rect(ctx,p.horizonSecondary,x-2,base-size,4,size);
+        polygon(ctx,p.horizonPrimary,[[x-size*.65,base-size*1.45],[x+size*.5,base-size],[x,base-size*.72],[x-size*.4,base-size*.93]]);
+        polygon(ctx,p.accentGlow,[[x-1,base-size],[x+size*.2,base-size*1.65],[x+2,base-size]]);
+        rect(ctx,p.accentGlow,x+size*.2,base-size*1.65,2,2);
+      }
+    }else if(env.architecture==='specimen_bay'){
+      for(const u of [.16,.5,.84]){
+        const x=w*u;
+        rect(ctx,p.horizonSecondary,x-2,0,4,horizon);
+        rect(ctx,p.horizonPrimary,x-11,2,22,5);
+        rect(ctx,p.accentGlow,x-8,7,16,2);
+        polygon(ctx,p.accentGlow+'20',[[x-8,9],[x+8,9],[x+22,horizon],[x-22,horizon]]);
+      }
+    }
   }
   function atmosphere(ctx,w,h,env,p,ms){
     const t=ms/1000;

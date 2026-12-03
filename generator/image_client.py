@@ -41,7 +41,7 @@ def visual_name(value):
 
 def scenery_items(config):
     world = config.get("world_physics", {})
-    for item in (*world.get("obstacles", []), *world.get("structures", {}).values(), *world.get("hazards", []),
+    for item in (*world.get("obstacles", []), *world.get("structures", {}).values(),
                  *config["theme"].get("environment", {}).get("props", [])):
         if isinstance(item, dict):
             yield item

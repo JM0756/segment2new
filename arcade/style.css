@@ -68,7 +68,7 @@ button:disabled{opacity:.55}
 .arena-stage{position:relative}
 .game-intro{position:absolute;z-index:4;inset:0;overflow:auto;display:grid;align-items:safe center;justify-items:center;padding:clamp(.6rem,3vw,2rem);background:linear-gradient(110deg,#071216ac,#08192140);--ink:#e9f8fa;--edge:#98bcc3;--panel:#18232eed;color:var(--ink)}
 .intro-panel{width:min(34rem,100%);padding:clamp(1rem,3vw,2.5rem);background:var(--panel);border:2px solid var(--edge);box-shadow:0 8px 0 #08151880;animation:intro-arrive .24s ease-out}
-.intro-panel h1{margin:.2em 0;line-height:1.05;font-size:clamp(1.8rem,5vw,4rem);overflow-wrap:anywhere}
+.intro-panel h1{margin:.2em 0;line-height:1.05;font-size:clamp(1.25rem,3.2vw,2.6rem);text-wrap:balance;overflow-wrap:break-word}
 .intro-panel small{letter-spacing:.16em;color:var(--edge);font-weight:700}
 .intro-panel nav{display:flex;gap:.35rem;margin:1em 0;flex-wrap:wrap}
 .intro-panel nav button{flex:1;min-width:5em;font-size:.85em}

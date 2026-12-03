@@ -233,7 +233,7 @@ for(const dir of fs.readdirSync(base).filter(name=>fs.existsSync(base+'/'+name+'
       frame(now+=30);
       if(dir!=='Feature-Classifier'){
         assert.equal(read('escortMode'),false);
-        assert.equal(read('world.hazards.length'),configPath==='default.json'?0:1);
+        assert.equal(read('world.hazards.length'),0);
         assert.doesNotMatch(read("lines.join(' ')"),/tether|Feature-Classifier|Spurious Reliance/i);
         read("const choices=[];const act=round.act.bind(round);round.act=i=>{choices.push(i);return act(i)}");
         clickLeader(0);clickLeader(1);assert.deepEqual(Array.from(read('choices')),[0,1]);
@@ -251,13 +251,7 @@ for(const dir of fs.readdirSync(base).filter(name=>fs.existsSync(base+'/'+name+'
       await read('start(config,configPath)');frame(now+=30);
       read("const decisions=[]; const act=round.act.bind(round); round.act=i=>{decisions.push(i);return act(i)}");
       const moveTo=(x,y)=>{read(`pilot.walkTo({x:${x},y:${y}})`);tick(140);};
-      if(configPath===generatedPath){
-        const vent=read('world.hazards[0]');
-        moveTo(vent.x-.052,vent.y);assert.match(elements.get('objective').textContent,/Disable vent/);
-        press('e');tick(1);assert.equal(vent.active,false);
-        assert.match(elements.get('objective').textContent,/Enable vent/);
-        press('e');assert.equal(vent.active,true);
-      }else assert.equal(read('world.hazards.length+world.obstacles.length'),0);
+      assert.equal(read('world.hazards.length'),0);
       moveTo(.03,.93);press('e');assert.deepEqual(Array.from(read('decisions')),[]);
       assert.equal(read('scanTime'),-Infinity);
       const emptyBay=read('signs()[0]');moveTo(emptyBay.x,emptyBay.y);press('e');

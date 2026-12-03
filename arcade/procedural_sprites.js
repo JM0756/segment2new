@@ -161,40 +161,17 @@ const ProceduralSprites = (() => {
   }
   function drawConduit(c,x,y,u,v,{accent=teal,now=0,active=true}={}){
     c.save();c.imageSmoothingEnabled=false;
-    segment(c,x,y+1,u,v+1,ink,7);segment(c,x,y,u,v,active?steel:dark,4);
+    segment(c,x,y+1,u,v+1,ink,7);segment(c,x,y,u,v,active?steel:edge,4);
     if(active){
       segment(c,x,y,u,v,accent,2);
-      const count=Math.max(1,Math.ceil(Math.hypot(u-x,v-y)/50));
+      const count=Math.max(1,Math.ceil(Math.hypot(u-x,v-y)/30));
       for(let i=0;i<count;i++){
         const t=(i/count+now*.00032)%1;
-        rect(c,light,x+(u-x)*t-1,y+(v-y)*t-1,3,2);
+        const tip=Math.min(1,t+1/(4*count));
+        segment(c,x+(u-x)*t,y+(v-y)*t,x+(u-x)*tip,y+(v-y)*tip,light,2);
       }
     }
     c.restore();
-  }
-  const engine=typeof module==='undefined'?()=>WorldEngine:()=>require('./world_engine');
-  function drawVentGrate(c,v,w,h,{accent=teal,now=0}={}){
-    const {flowPoint}=engine();
-    c.save();c.imageSmoothingEnabled=false;
-    c.beginPath();c.moveTo(0,0);c.lineTo(snap(w),0);c.lineTo(snap(w),snap(h));c.lineTo(0,snap(h));c.clip();
-    for(let i=0;i<5 && v.active;i++){
-      const at=((now/1250+i/5)%1)*(v.length-.25);
-      const tip=flowPoint(v,at+.25,0);
-      c.globalAlpha=.3+i*.06;
-      for(const sign of [-1,1]){
-        const wing=flowPoint(v,at,sign*v.width/2);
-        segment(c,wing.x*w,wing.y*h,tip.x*w,tip.y*h,accent,2);
-      }
-    }
-    c.restore();
-    sprite(c,v.x*w,v.y*h,()=>{
-      plate(c,-15,-6,30,12,dark);rect(c,ink,-11,-3,22,6);
-      for(let i=0;i<5;i++)shape(c,edge,[[-11+i*4,2],[-9+i*4,-3],[-7+i*4,-3],[-9+i*4,2]]);
-      const tip=flowPoint(v,1,0);
-      const direction=Math.atan2((tip.y-v.y)*h,(tip.x-v.x)*w);
-      const nx=Math.cos(direction),ny=Math.sin(direction);
-      shape(c,v.active?accent:amber,[[nx*14,ny*6],[nx*9-ny*3,ny*2+nx*3],[nx*9+ny*3,ny*2-nx*3]]);
-    });
   }
   function propKind(item,scene){
     const descriptor=item.kind||item.style;
@@ -213,7 +190,8 @@ const ProceduralSprites = (() => {
     const scene=config.environment?.sceneType,art=config.titleScreen?.artStyle;
     const setting=[config.theme?.title,config.theme?.setting,config.theme?.environment?.setting_name].join(' ');
     if(scene==='noir_street'||art==='noir_brass'||/detective|noir|victorian|speakeasy|1920s|historical/i.test(setting))return 'detective';
-    if(scene==='conservatory'||art==='botanical_parchment')return 'naturalist';
+    if(scene==='conservatory'||art==='botanical_parchment'||/botanic|garden|orchard|greenhouse/i.test(setting))return 'naturalist';
+    if(/classroom|library|bakery|neighborhood|office|market/i.test(setting))return 'civilian';
     return scene==='space_observatory'?'orbital':'technician';
   }
   function drawTether(c,x,y,u,v,style,accent){
@@ -246,6 +224,9 @@ const ProceduralSprites = (() => {
           plate(c,-7,-38,14,7,'#c6b178');rect(c,dark,-10,-32,24,3);
           segment(c,-6,-22,7,-9,'#574434',3);plate(c,4,-14,9,9,'#ac8454');
           rect(c,accent,-6,-17,4,4);
+        }else if(style==='civilian'){
+          rect(c,dark,-6,-34,12,4);rect(c,dark,-6,-31,3,4);
+          rect(c,accent,-6,-22,12,4);rect(c,light,2,-15,4,4);
         }else{
           rect(c,ink,-8,-33,15,3);plate(c,-9,-31,4,8,steel);
           for(const dx of [-3,3])plate(c,dx,-31,5,4,accent);
@@ -530,6 +511,6 @@ const ProceduralSprites = (() => {
     occupied.push(box);c.restore();return box;
   }
   return {calibrationFraction,drawBayTally,drawCalibration,avatarStyle,drawTether,drawChoice,drawTerminalConsole,drawEmitterTower,drawScannerPad,drawControlStation,drawSwitchPad,drawFilterNode,drawGroundSink,
-    artScale,footprint,visualFor,drawVentGrate,drawProceduralProp,drawPropObstacle:drawProceduralProp,drawHandlerAvatar,drawSignalPulse,drawProceduralEntity,drawSpecimenFallback:drawProceduralEntity,drawWorldLabel,drawConduit};
+    artScale,footprint,visualFor,drawProceduralProp,drawPropObstacle:drawProceduralProp,drawHandlerAvatar,drawSignalPulse,drawProceduralEntity,drawSpecimenFallback:drawProceduralEntity,drawWorldLabel,drawConduit};
 })();
 if(typeof module!=='undefined')module.exports=ProceduralSprites;

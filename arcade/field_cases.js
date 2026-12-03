@@ -12,7 +12,7 @@ function createFieldTest(cases, evaluate) {
       const number = Math.min(completed + 1, total), done = completed === total;
       return {field:true, locked:true, instant:false, fieldNumber:number, completed, verdict:last,
         phase:done?'Results':'Field test', submit:'Test Case '+number+'/'+total,
-        detail:correct+' / '+completed+' field cases accurate', accuracy:completed?100*correct/completed:0,
+        detail:completed?correct+' / '+completed+' field cases accurate':'0 / '+total+' field cases ready', accuracy:completed?100*correct/completed:0,
         done, success:done && correct>=3, note:last?.text || '', current:current()};
     },
     step() {

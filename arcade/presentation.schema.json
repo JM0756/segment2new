@@ -336,6 +336,7 @@
           },
           "additionalProperties": false
         },
+        "architecture": {"enum": ["relay_array", "specimen_bay"]},
         "sceneType": {
           "enum": [
             "alpine_night",

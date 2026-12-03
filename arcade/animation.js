@@ -211,34 +211,14 @@ const ArcadeHUD = {
     }
     ctx.restore();
   },
-  drawVent(ctx,v,w,h,accent,now,image){
-    const x=Math.round(v.x*w),y=Math.round(v.y*h);
-    ctx.save();accent=v.accentColor||accent;
-    if(v.name||image)this.drawScenery(ctx,v,x,y,image,accent);
-    else{ctx.fillStyle='#243438';ctx.fillRect(x-14,y-4,28,9);}
-    ctx.globalAlpha=v.active ? .65+.35*ArcadeHUD.ambientPhase(now).glow : 1;
-    ctx.fillStyle=v.active?accent:'#627471';
-    for(let i=-9;i<=9;i+=6)ctx.fillRect(x+i,y-3,2,6);
-    const point=(along,across)=>WorldEngine.flowPoint(v,along,across);
-    ctx.strokeStyle=accent;
-    for(let i=0;i<6;i++){
-      const phase=v.active?(now/1200+i/6)%1:i/6;
-      const tail=phase*(v.length-.22),tip=point(tail+.22,0);
-      ctx.globalAlpha=v.active?.42:.08;
-      ctx.beginPath();
-      for(const edge of [-1,1]){
-        const wing=point(tail,edge*v.width/2);
-        ctx.moveTo(wing.x*w,wing.y*h);ctx.lineTo(tip.x*w,tip.y*h);
-      }
-      ctx.stroke();
-    }
-    ctx.restore();
-  },
-  drawPrediction(ctx,x,y,flight,bx,by,impact){
+  drawPrediction(ctx,x,y,flight,bx,by,impact,left=0,available=Infinity){
     ctx.save();ctx.textAlign='center';ctx.font='bold 12px monospace';
     const tag=flight.name+' ('+flight.confidence+'%)';
     ctx.lineWidth=3;ctx.strokeStyle='#15232c';ctx.fillStyle='#fff';
-    ctx.strokeText(tag,x,y);ctx.fillText(tag,x,y);
+    const width=Math.min(available,ctx.measureText(tag).width+12);
+    x=Math.max(left+width/2,Math.min(left+available-width/2,x));
+    ctx.fillStyle='#101b29';ctx.fillRect(x-width/2,y-14,width,19);
+    ctx.fillStyle='#fff';ctx.fillText(tag,x,y,width-12);
     if(impact){
       ctx.fillStyle=flight.correct?'#60d99c':'#ff726c';ctx.globalAlpha=impact;
       ctx.fillRect(bx-32,by+4,64,4);

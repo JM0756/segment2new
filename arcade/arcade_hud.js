@@ -71,8 +71,6 @@ function interactionTarget(){
   if(bay)return {point:bay,type:'bay',hint:pilot.tethered?'Deliver to Bay 0'+(bay.index+1)+' · '+bay.label:view.readyToSubmit?'[Space] '+view.submit:'Collect the item at the scanner first.'};
   const pad=world.structures.checkpoint;
   if(config.environment.fixtures.checkpoint===floorPlan.checkpoint && WorldEngine.nearby(pos,[pad]))return {point:pad,type:'pad',hint:pilot.tethered?'Deep scan':'Inspect & Tether'};
-  const vent=WorldEngine.nearby(pos,world.hazards);
-  if(vent)return {point:vent,type:'vent',hint:vent.active?'Disable vent':'Enable vent'};
   return null;
 }
 function interactHere(space=false){
@@ -87,8 +85,6 @@ function interactHere(space=false){
     if(guideStep>=0)guideInput('inspect');
     else if(!alreadyAttached && round.inspect)action(()=>round.inspect(),true);
     render();
-  }else if(target?.type==='vent' && !space){
-    target.point.active=!target.point.active;
   }else if(target?.type==='bay' && pilot.tethered){
     const bay=target.point;
     pilot.release();targetPulse[bay.index%2]=gameNow();
@@ -598,17 +594,18 @@ function drawFloorLandmarks(w,h,activity,now){
     const destination={point:sign,action:'interact'};
     occupied.push({...ProceduralSprites.footprint(x,y,24,44),destination});
     if(escortMode && guideStep<0)occupied.push(ProceduralSprites.drawBayTally(ctx,x,y,view.bayCounts[side],now-targetPulse[side],color));
-    badges.push({x,y:y+15,label:(sign.index<2?'0'+(side+1)+' · ':'')+sign.label,destination});
+    badges.push({x,y:y+15,bay:escortMode,label:(sign.index<2?'0'+(side+1)+' · ':'')+sign.label,destination});
   }
   for(const o of world.obstacles)occupied.push({...ProceduralSprites.footprint(o.x*w,o.y*h,20,36)});
-  for(const v of world.hazards)occupied.push({...ProceduralSprites.footprint(v.x*w,v.y*h,15,6),destination:{point:v,action:'interact'}});
   return {badges,occupied};
 }
 function drawHardwareBadges(badges,occupied,w,h){
-  for(const {x,y,label,destination} of badges){
+  const bayLabels=[];
+  for(const {x,y,label,destination,bay} of badges.slice().sort((a,b)=>Number(!!b.bay)-Number(!!a.bay))){
     const outer=sceneRenderer.bounds;
     const bounds={...outer,x:outer.x-deck.x,y:outer.y-deck.y};
-    const box=ProceduralSprites.drawWorldLabel(ctx,x,y,label,bounds,occupied,Math.max(130,outer.width*.4));
+    const box=ProceduralSprites.drawWorldLabel(ctx,x,y,label,bounds,bay?bayLabels:occupied,Math.max(130,outer.width*.4));
+    if(bay && box)occupied.push(box);
     if(box)box.destination=destination;
   }
   hardwareHits=occupied.filter(box=>box.destination);
@@ -639,11 +636,7 @@ function paint(now){
   ArcadeHUD.drawClimate(ctx,w,worldHeight,now,config.environment,deck);
   for(const wave of waves)ArcadeHUD.drawWave(wave.ctx,wave.jagged,now);
   ctx.translate(deck?.x||0,floorTop());
-  const props=config.theme.environment?.props||[];
-  props.forEach((prop,i)=>{
-    const point=WorldEngine.inside({x:prop.x??(i%2?.97:.03),y:prop.y??((Math.floor(i/2)+.5)/Math.ceil(props.length/2))});
-    drawWorldProp(typeof prop==='string'?{name:prop}:prop,point.x*mapWidth(),point.y*h,now);
-  });
+  for(const {item,x,y} of world.scenery)drawWorldProp(item,x*mapWidth(),y*h,now);
   if(streamMode){pipelineFrame(Math.max(0,Math.min(.1,(now-frameTime)/1000)),now);frameTime=now;ctx.restore();return;}
   let driven=null;
   if(pilot && (guideStep>=0 || !view.field && !view.done)){
@@ -713,7 +706,6 @@ function paint(now){
   ArcadeEnvironment.drawTrail(ctx,trails,world.surface,mw,h);
   const activity=ArcadeHUD.structureActivity(now,scanTime,[],lanes);
   for(let side=0;side<2;side++)activity.gates[side]=Math.max(activity.gates[side]||0,1-(now-targetPulse[side])/350);
-  for(const vent of world.hazards)ProceduralSprites.drawVentGrate(ctx,vent,mw,h,{accent:vent.accentColor||accent,now});
   const {badges,occupied}=drawFloorLandmarks(mw,h,activity,now);
   if(calibration){
     const outer=sceneRenderer.bounds;
@@ -729,7 +721,7 @@ function paint(now){
   drawHardwareBadges(badges,occupied,mw,h);
   if(flying){
     const hit=hits[controlled],bay=ArcadeWorld.zone(world,flying.side);
-    ArcadeHUD.drawPrediction(ctx,hit.x,hit.y-75,flying,bay.x*mw,bay.y*h,impact);
+    ArcadeHUD.drawPrediction(ctx,hit.x,Math.min(hit.y-100,bay.y*h-112),flying,bay.x*mw,bay.y*h,impact,sceneRenderer.bounds.x-deck.x,sceneRenderer.bounds.width);
   }
   const target=interactionTarget();
   let hint=escortMode&&view.training&&guideStep<0?'Approach scanner to inspect.':objective;
@@ -827,16 +819,18 @@ async function start(data,path){
   sceneryImages=new Map(art);
   resumeGame();streamMode=data.archetype==='sorter';flight=null;auditOpened=false;escortMode=data.archetype==='classifier';lastChoice=null;
   const legacyScenery=!streamMode&&!escortMode&&Boolean(data.theme.backgroundImage||data.theme.backgroundSprite);
+  const board=streamMode?createRound(data,tier):null;
+  const hardware=board?Object.keys(board.fixtures).map(id=>board.state.points[id]):[];
   world=WorldEngine.project(data.tilemap||WorldEngine.legacyMap(physical,tier),physical,legacyScenery,
-    tier,streamMode&&tier>=2?2:undefined,{...composition,anchors:data.environment.anchors||composition.anchors});
-  if(streamMode)world.hazards=world.hazards.slice(0,1);
+    tier,streamMode&&tier>=2?2:undefined,{...composition,hardware,anchors:data.environment.anchors||composition.anchors});
+  world.scenery=WorldEngine.placeScenery(props,world,hardware);
   pilot=(escortMode||streamMode||data.archetype==='threshold')?WorldEngine.controller(world,undefined,data.archetype):null;
   held.clear();track=[];frameTime=gameNow();entryPaths.clear();
   handlerStyle=ProceduralSprites.avatarStyle(data);sweepStart=-Infinity;
   accent=data.environment.palette?.accentGlow||data.theme.environment?.accent_color||data.theme.accent||'#84dacc';
   deck=null;sceneRenderer=null;hardwareHits=[];
   scanTime=-Infinity;targetPulse.fill(-Infinity);savedPilot=null;
-  reported=false;passed=false;feedback=null;hits=[];config=data;configPath=path;images=loaded;round=streamMode?createRound(data,tier):withFieldTest(createRound(data));arrival=gameNow();
+  reported=false;passed=false;feedback=null;hits=[];config=data;configPath=path;images=loaded;round=board||withFieldTest(createRound(data));arrival=gameNow();
   lines=streamMode?[]:ArcadeNarrator.lines(data);practiceActors=ArcadeNarrator.actors(data).map(a=>({...a,station:true}));
   practiceActors.push({...practiceActors[0],station:false,slot:2,art:0});guideStep=ArcadeTutorial.has(gameId)||params.get('transition')==='1'?-1:0;
   if(streamMode){
@@ -845,7 +839,7 @@ async function start(data,path){
       'Press E or Space beside a switch. Send low carriers to '+data.theme.coreALabel+', high carriers to '+data.theme.coreBLabel+' and jagged noise to '+data.theme.sinkLabel+'.',
       'Turn FLT on for dirty carriers. Five heat in either core overloads the board.'
     ];
-    if(tier>=2)lines.push('Route right from A to reach splitter C. Press E beside the vent to stop its push.');
+    if(tier>=2)lines.push('Route right from A to reach splitter C.');
     if(tier>=3)lines.push('Engage INV when the carrier shifts to restore the original bands.');
     if(!tutorialMode)guideStep=-1;
   }
@@ -869,7 +863,7 @@ function pointerDestination(e){
   if(streamMode){
     if(coord.x<0||coord.y<0||coord.x>=1||coord.y>=1)return null;
     const hardware=Object.keys(round.state.switches).filter(id=>round.fixtures[id]).map(id=>({x:round.state.points[id][0],y:round.state.points[id][1]}));
-    const target=WorldEngine.nearby(coord,[...hardware,...world.hazards]);
+    const target=WorldEngine.nearby(coord,hardware);
     return {point:target||coord,action:target?'interact':''};
   }
   const hit=hits.find(h=>Math.abs(x-h.x)<35 && y>=h.y-65 && y<=h.y+11);

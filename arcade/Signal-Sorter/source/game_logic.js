@@ -1,14 +1,19 @@
 // Switch positions are sampled only as a packet crosses the node.
 function conduitWave(stage,samples,pace){
-  const points={emit:[.5,.06],FLT:[.5,.25],A:[.5,.53],B:[.28,.55],
-    low:[.08,.6],high:[.92,.6],sink:[.5,.93]};
-  if(stage>=2)points.C=[.71,.54];
-  if(stage===3)points.INV=[.5,.39];
-  const switches={A:0,B:0,FLT:0};
-  if(points.C)switches.C=1;
-  if(points.INV)switches.INV=0;
-  const exits={emit:['FLT'],FLT:[points.INV?'INV':'A'],INV:['A'],
-    A:['B',points.C?'C':'high','sink'],B:['low','high','sink'],C:['low','high','sink']};
+  const points={emit:[.08,.12],FLT:[.31,.12],A:[.5,.55],
+    low:[.06,.55],high:[.94,.55],sink:[stage===1?.76:.5,.94]};
+  const switches={A:0,FLT:0};
+  const exits={emit:['FLT'],FLT:['A'],A:['low','high','sink']};
+  if(stage>=2){
+    points.B=[.28,.55];points.C=[.72,.55];
+    switches.B=0;switches.C=0;
+    exits.A=['B','C','sink'];exits.B=['low','sink'];exits.C=['high','sink'];
+  }
+  if(stage>=3){
+    points.INV=[.57,.12];switches.INV=0;
+    exits.FLT=['INV'];exits.INV=['A'];
+    points.A[0]=points.INV[0];points.sink[0]=points.A[0];
+  }
   const total=10+stage*2,interval=3.6/Math.sqrt(pace),hop=1.15;
   const packets=Array.from({length:total},(_,i)=>({
     band:i%5===3?2:samples[i%samples.length],dirty:i%4===2&&i%5!==3,
@@ -66,7 +71,7 @@ function conduitWave(stage,samples,pace){
     return incoming;
   }
   return {state,next,tick,hop,lookahead,toggle(id){
-    if(id in switches)switches[id]=(switches[id]+1)%(['FLT','INV'].includes(id)?2:3);
+    if(id in switches)switches[id]=(switches[id]+1)%(exits[id].length===1?2:exits[id].length);
   }};
 }
 if(typeof module!=='undefined')module.exports={conduitWave};

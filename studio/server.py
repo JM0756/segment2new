@@ -105,6 +105,8 @@ def _catalog(include_versions=False):
         folder = ROOT / 'generated' / game
         legacy = ROOT / "generated" / "Orbit-Patrol"
         configs = [source/'default.json', source/'level2.json', source/'level3.json', *folder.glob('*.json')]
+        if game not in ('Feature-Classifier','Signal-Sorter'):
+            configs = [path for path in configs if path.parent != source]
         configs.extend(path for path in folder.glob('*/*_L[123].json') if re.fullmatch('[0-9a-f]{32}',path.parent.name))
         if game == "Feature-Classifier":
             configs.extend(sorted(legacy.glob("*.json")))

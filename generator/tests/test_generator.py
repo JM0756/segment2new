@@ -1206,18 +1206,19 @@ def test_open_scenery_assets_validate_and_reuse_pixellab_cache(tmp_path,monkeypa
         directory=tmp_path/run
         cli.attach_sprites(level,None,source,"Feature-Classifier",2,directory,"sample")
         assets=[item["sprite"] for item in cli.scenery_items(level) if "sprite" in item]
-        assert len(assets)==5 and all((directory/path).is_file() for path in assets)
-    assert len(scenery)==5 and any("Moss-lined stone planters" in prompt for prompt in scenery)
+        assert len(assets)==4 and all((directory/path).is_file() for path in assets)
+    assert len(scenery)==4 and any("Moss-lined stone planters" in prompt for prompt in scenery)
 
 
 def test_sorter_bundle_preserves_authored_conduit_labels(tmp_path):
     client=Mock(model="test")
     client.complete.return_value=json.dumps({"level1":{"theme":{"title":"Reef relay","emitterLabel":"Tide mast",
-        "coreALabel":"Coral bass","coreBLabel":"Tide treble","sinkLabel":"Silt bed","lowColor":"#55aaee"}}})
+        "coreALabel":"Coral bass","coreBLabel":"Tide treble","sinkLabel":"Silt bed","lowColor":"#55aaee"}},
+        "level3":{"theme":{"coreBLabel":"Unexpected rename"}}})
     args=client,"Signal-Sorter","Signal routing","Coral reef"
     options=dict(root=tmp_path,log=tmp_path/"log",bundle={},raise_on_failure=True)
     first=generate(*args,1,**options)
-    for path in [first,generate(*args,2,previous=first,**options)]:
+    for path in [first,generate(*args,2,previous=first,**options),generate(*args,3,previous=first,**options)]:
         config=json.loads(path.read_text())
         assert config["theme"]["coreBLabel"]=="Tide Treble" and config["theme"]["lowColor"]=="#55aaee"
         assert config["environment"]["weather"]["type"]=="bubbles"
@@ -1617,3 +1618,14 @@ def test_rejected_upper_anchor_physics_does_not_poison_sibling_tiers(tmp_path):
         path = generate(*args,tier,previous=second,**opts)
         assert cli.validate(ARCADE/"Search-Desk"/"source", "Search-Desk", json.loads(path.read_text()), tier) is None
     client.complete.assert_called_once()
+
+
+@pytest.mark.parametrize("game,architecture", [("Feature-Classifier","specimen_bay"), ("Signal-Sorter","relay_array")])
+def test_campaign_architecture_and_retired_vent_data(tmp_path, game, architecture):
+    cfg = default(game)
+    cfg["world_physics"]["hazards"] = [{"name":"floor vent","dx":0,"dy":1}]
+    path, record, _ = run(tmp_path,[json.dumps(cfg)],game)
+    saved = json.loads(path.read_text())
+    assert record["first_pass_success"]
+    assert "hazards" not in saved["world_physics"]
+    assert saved["environment"]["architecture"] == architecture

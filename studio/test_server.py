@@ -8,7 +8,9 @@ from studio import server
 
 def test_catalog_includes_complete_arena_levels():
     items = server.catalog()
-    for game in server.ARCHETYPES:
+    games = {item['game'] for item in items if item['levels'][1].startswith('/arcade/')}
+    assert games == {'Feature-Classifier', 'Signal-Sorter'}
+    for game in games:
         entry = next(item for item in items if item['game'] == game)
         assert set(entry['levels']) == {1, 2, 3}
         for level, url in entry['levels'].items():
@@ -44,7 +46,7 @@ def test_remix_creates_valid_new_revision(tmp_path, monkeypatch):
 
 
 def test_catalog_keeps_same_theme_runs_in_separate_asset_bundles(tmp_path, monkeypatch):
-    game = 'Claim-Inspector'
+    game = 'Signal-Sorter'
     source = tmp_path/'arcade'/game/'source'
     source.mkdir(parents=True)
     cfg = json.loads((server.GAMES/game/'source/default.json').read_text())
@@ -63,10 +65,10 @@ def test_catalog_keeps_same_theme_runs_in_separate_asset_bundles(tmp_path, monke
     monkeypatch.setattr(server,'GAMES',tmp_path/'arcade')
     baseline,old,saved = server.catalog()
     assert baseline['levels'][1].endswith('/default.json')
-    assert saved['backgroundSprite'] == '/generated/Claim-Inspector/assets/arena.png'
+    assert saved['backgroundSprite'] == '/generated/Signal-Sorter/assets/arena.png'
     assert saved['environment'] == cfg['theme']['environment']
-    assert saved['levels'] == {1:'/generated/Claim-Inspector/new_L1.json'}
-    assert old['levels'] == {1:'/generated/Claim-Inspector/old_L1.json',2:'/generated/Claim-Inspector/old_L2.json'}
+    assert saved['levels'] == {1:'/generated/Signal-Sorter/new_L1.json'}
+    assert old['levels'] == {1:'/generated/Signal-Sorter/old_L1.json',2:'/generated/Signal-Sorter/old_L2.json'}
 
 def test_pixel_settings_session_and_dotenv(monkeypatch,tmp_path):
     monkeypatch.delenv("PIXELLAB_API_KEY",raising=False)

@@ -5,7 +5,8 @@ function sorterPresentation(data){
   const t=data.theme,room=t.environment||{},name=room.setting_name||t.title;
   const reef=/reef|ocean|abyss/i.test(name),forest=/garden|forest|orchard/i.test(name);
   const palette=t.palette||{};
-  return {...data,theme:{emitterLabel:name+' Emitter',coreALabel:name+' Alpha',coreBLabel:name+' Beta',
+  const campaign=t.title.split(/\s*[·|]\s*/)[0];
+  return {...data,theme:{emitterLabel:campaign+' Emitter',coreALabel:campaign+' Alpha',coreBLabel:campaign+' Beta',
     sinkLabel:'Static Ground',lowLabel:'Low / Sine',highLabel:'High / Twin',lowColor:palette.team0||'#56e1cc',
     highColor:palette.team1||'#ffa86c',...t},titleScreen:{catchyTitle:t.title,divisionBadge:name,
     tagline:'Route the carriers. Ground the interference.',fontStyle:'cyber_mono',
@@ -34,7 +35,7 @@ if(typeof module!=='undefined')module.exports={createRound,sorterPresentation};
 function pipelineTarget(){
   const pos=pilot.pos(),points=round.state.points;
   const nodes=Object.keys(round.state.switches).filter(id=>round.fixtures[id]).map(id=>({id,x:points[id][0],y:points[id][1]}));
-  return WorldEngine.nearby(pos,[...nodes,...world.hazards]);
+  return WorldEngine.nearby(pos,nodes);
 }
 function pipelineInteract(){
   const target=pipelineTarget();
@@ -44,16 +45,14 @@ function pipelineInteract(){
     if(!switchPresses.has(round))switchPresses.set(round,{});
     switchPresses.get(round)[target.id]=round.state.time;
   }
-  else target.active=!target.active;
   chime(440);
 }
 function pipelineHint(target){
   if(!target)return 'Approach a switch and press E or Space.';
   const id=target.id,value=round.state.switches[id];
-  if(value===undefined)return '[E] Toggle vent';
   if(id==='INV'||id==='FLT')return '[E] '+id+' '+(value?'ON → OFF':'OFF → ON');
-  const names=['LEFT','RIGHT','DOWN'];
-  return '[E] Flip Switch '+id+' · '+names[value]+' → '+names[(value+1)%3];
+  const names=id==='A'?['LEFT','RIGHT','DOWN']:[id==='B'?'LEFT':'RIGHT','DOWN'];
+  return '[E] Flip Switch '+id+' · '+names[value]+' → '+names[(value+1)%names.length];
 }
 function renderPipeline(){
   const s=round.state,t=config.theme,guided=guideStep>=0;
@@ -92,16 +91,13 @@ function pipelineFrame(dt,now){
   }
   const target=pipelineTarget();
   if(s.event&&!s.event.ok&&s.time-s.event.time<.3&&!s.done)ctx.translate(Math.sin(now*.1)*2,0);
-  for(const v of world.hazards)ProceduralSprites.drawVentGrate(ctx,v,w,h,{accent,now});
   const {occupied,badges}=drawPipeline(ctx,round,w,h,t,now,target?.id);
   for(const o of world.obstacles){
     drawWorldProp(o,o.x*w,o.y*h,now);
     occupied.push({...ProceduralSprites.footprint(o.x*w,o.y*h,20,36)});
   }
-  for(const v of world.hazards)occupied.push({...ProceduralSprites.footprint(v.x*w,v.y*h,15,6),destination:{point:v,action:'interact'}});
   ProceduralSprites.drawHandlerAvatar(ctx,handler.x*w,handler.y*h,{...handler,style:handlerStyle,accent,now});
   occupied.push({...ProceduralSprites.footprint(handler.x*w,handler.y*h,13,35)});
-  if(target&&!target.id)badges.unshift({x:target.x*w,y:target.y*h+9,label:'[E] Vent',destination:{point:target,action:'interact'}});
   drawHardwareBadges(badges,occupied,w,h);
   $('objective').textContent=pipelineHint(target);
   $('progress').textContent=String(s.resolved).padStart(2,'0')+' / '+s.total+' PACKETS RESOLVED';
@@ -113,7 +109,7 @@ function pipelineFrame(dt,now){
     $('buffer'+i).value=s.buffers[i];$('buffer'+i).max=s.total;
     $('heat'+i).value=s.heat[i];
   }
-  $('detail').textContent=Object.entries(s.switches).map(([id,v])=>id+' '+(['FLT','INV'].includes(id)?(v?'ON':'OFF'):['LEFT','RIGHT','DOWN'][v])).join(' · ');
+  $('detail').textContent=Object.entries(s.switches).map(([id,v])=>id+' '+(['FLT','INV'].includes(id)?(v?'ON':'OFF'):round.state.exits[id][v].toUpperCase())).join(' · ');
   const next=round.lookahead();
   for(let i=0;i<2;i++){
     const p=next[i],screen=$('wave'+i),g=screen.getContext('2d');

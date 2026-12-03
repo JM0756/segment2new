@@ -272,3 +272,12 @@ test('sorter starts at stage one and carries wave score through a one-star clear
   assert.equal(stage.src.searchParams.get('config'),levels[2]);
   assert.equal(stage.src.searchParams.get('priorScore'),'400');
 });
+
+test('landing cards and creation selector expose only the two featured games',async()=>{
+  const {get,context,item}=await mountStudio();
+  context.fetch=async()=>({ok:true,json:async()=>({items:['Alert-Dial','Feature-Classifier','Signal-Sorter'].map(game=>({...item,game})),health:{model:'test'}})});
+  await require('node:vm').runInContext('refresh()',context);
+  assert.equal(get('catalog').children.length,2);
+  assert.equal(get('game').children.length,2);
+  assert.deepEqual(get('catalog').children.map(card=>card.children[1].children[1].textContent),['Feature Classifier','Signal Sorter']);
+});

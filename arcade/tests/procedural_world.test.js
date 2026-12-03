@@ -136,3 +136,13 @@ test('layout styles change the baked frame and backdrop depth even with the same
   assert.equal(frames.size,7);
   assert.ok(skies.size>=5);
 });
+
+test('research and relay skies differ with identical scene, deck layout and palette',()=>{
+  function sky(archetype){
+    const env=world.environment({archetype,environment:{layoutStyle:'field',sceneType:'space_observatory'}});
+    const layers=[];
+    world.createRenderer(560,300,env,()=>{const layer=canvas();layers.push(layer);return layer;});
+    return layers[0].signature();
+  }
+  assert.notEqual(sky('classifier'),sky('sorter'));
+});

@@ -33,7 +33,9 @@ const WorldEngine = (() => {
       structures[key]={...p,...placed};
     }
     rows.forEach(row=>row.forEach((tile,x)=>{if(keys[tile])row[x]='.';}));
-    const landmarks=Object.values(anchors);
+    const landmarks=plan?.hardware?.length
+      ? [anchors.S,...plan.hardware.map(([x,y])=>[Math.floor(x*width),Math.floor(y*height)])]
+      : Object.values(anchors);
     for(const [tile,[x,y]] of Object.entries(anchors))rows[y][x]=tile;
     structures.checkpoint={...structures.checkpoint,radius:.075};
     for(const side of ['leftTarget','rightTarget'])structures[side]={...structures[side],width:.12,height:.16};
@@ -45,13 +47,14 @@ const WorldEngine = (() => {
       candidates.push([2,9],[17,10]);
       for(let y=1;y<height-1;y++)candidates.push([2,y],[17,y]);
     }
-    let placed=0;
+    const placed=[];
     for(const [x,y] of candidates){
       if(tier!==null && tier<2)break;
       if(!'.~'.includes(rows[y][x])||!safe(x,y))continue;
       if(background && rows.slice(Math.max(0,y-2),y+3).some(row=>row[x]==='#'))continue;
-      rows[y][x]='#';
-      if(++placed>=(solidCount??(tier===null?Math.min(2,Math.max(1,cells.length)):tier===2?1:2)))break;
+      if(placed.some(([u,v])=>Math.hypot((x-u)/width,(y-v)/height)<.22))continue;
+      placed.push([x,y]);rows[y][x]='#';
+      if(placed.length>=(solidCount??(tier===null?Math.min(2,Math.max(1,cells.length)):tier===2?1:2)))break;
     }
     rows=rows.map(r=>r.join(''));
     rows.forEach((row,y)=>Array.from(row).forEach((tile,x)=>{
@@ -63,34 +66,24 @@ const WorldEngine = (() => {
         obstacles.push({...nearest,...point,w:1/width,h:1/height});
       }
     }));
-    const vents=[{x:7.5/width,y:6.5/height,dx:0,dy:1},{x:13.5/width,y:6.5/height,dx:0,dy:-1}];
-    const occupied=[...Object.values(structures),...obstacles];
-    const free=p=>occupied.every(q=>Math.abs(q.x-p.x)>.09 || Math.abs(q.y-p.y)>.12);
-    const hazards=vents.slice(0,Math.max(0,tier-1)).map((v,i)=>{
-      const item=physical.hazards?.[i],spec=typeof item==='string'?{name:item}:item;
-      const dx=spec?.dx??v.dx,dy=spec?.dy??v.dy,norm=Math.hypot(dx,dy);
-      let point=v;
-      if(spec?.x!=null && spec?.y!=null && free(inside(spec))){
-        point=inside(spec);
-      }else if(plan?.anchors || !free(v)){
-        // Place a cross-current on the approach to this layout's destination.
-        const target=i?structures.rightTarget:structures.leftTarget,check=structures.checkpoint;
-        const midX=(target.x+check.x)/2,midY=(target.y+check.y)/2;
-        const middle={x:midX,y:midY};
-        if(free(middle)){
-          point=middle;
-        }else{
-          let best=Infinity;
-          for(let row=2;row<height-2;row++)for(let col=2;col<width-2;col++){
-            const cell=center(row*width+col),distance=Math.hypot((cell.x-midX)*width,(cell.y-midY)*height);
-            if(distance<best && free(cell)){point=cell;best=distance;}
-          }
-        }
+    return {...physical,hazards:[],surface:{...physical.surface,speedMultiplier:1,drag:.9},grid:rows,structures,obstacles};
+  }
+  function placeScenery(props,world,hardware){
+    const occupied=[...world.obstacles,...Object.values(world.structures),...hardware.map(([x,y])=>({x,y}))];
+    const scenery=[];
+    for(const [i,prop] of props.entries()){
+      const preferred=inside({x:prop.x??(i%2?.97:.03),y:prop.y??((Math.floor(i/2)+.5)/Math.ceil(props.length/2))});
+      const candidates=[preferred];
+      for(let j=0;j<height;j++)for(const x of [.04,.96,.19,.81])candidates.push({x,y:(j+.5)/height});
+      const distance=p=>Math.hypot(p.x-preferred.x,p.y-preferred.y);
+      const point=candidates.sort((a,b)=>distance(a)-distance(b)).find(p=>occupied.every(q=>
+        Math.abs(p.x-q.x)>.16 || Math.abs(p.y-q.y)>.26));
+      if(point){
+        scenery.push({...point,item:typeof prop==='string'?{name:prop}:prop});
+        occupied.push(point);
       }
-      occupied.push(point);
-      return {...spec,x:point.x,y:point.y,dx:norm?dx/norm:v.dx,dy:norm?dy/norm:v.dy,active:true,length:3.2,width:1.55,pushForce:24};
-    });
-    return {...physical,hazards,surface:{...physical.surface,speedMultiplier:1,drag:.9},grid:rows,structures,obstacles};
+    }
+    return scenery;
   }
   function path(rows,from,to){
     from=inside(from);to=inside(to);
@@ -114,15 +107,6 @@ const WorldEngine = (() => {
     const steps=[];
     for(let i=destination;i!==-1;i=prior.get(i))steps.push(center(i));
     return start===end?[from,to]:[from,...steps.reverse(),to];
-  }
-  // Project tile-space displacement onto the vent's unit flow and cross-flow axes.
-  function inFlow(v,p){
-    const x=(p.x-v.x)*width,y=(p.y-v.y)*height;
-    const along=x*v.dx+y*v.dy,across=-x*v.dy+y*v.dx;
-    return along>=0 && along<=v.length && Math.abs(across)<=v.width/2;
-  }
-  function flowPoint(v,along,across){
-    return {x:v.x+(along*v.dx-across*v.dy)/width,y:v.y+(along*v.dy+across*v.dx)/height};
   }
   function surfaceAt(world,p){
     const tile=world.grid?.[Math.floor(p.y*height)]?.[Math.floor(p.x*width)];
@@ -192,8 +176,6 @@ const WorldEngine = (() => {
             const drag=surface.drag**(60*tick),length=Math.hypot(ax,ay)||1;
             vx=drag*vx+(1-drag)*ax/length*speed;vy=drag*vy+(1-drag)*ay/length*speed;
           }
-          const vent=world.hazards?.find(v=>v.active && inFlow(v,pos()));
-          if(vent){vx+=vent.dx*vent.pushForce*tick;vy+=vent.dy*vent.pushForce*tick;}
           const stepX=vx*tick,stepY=vy*tick;
           if(fits(world.grid,x+stepX,y))x+=stepX;else vx=0;
           if(fits(world.grid,x,y+stepY))y+=stepY;else vy=0;
@@ -213,6 +195,6 @@ const WorldEngine = (() => {
     }
     return nearest;
   }
-  return {inside,legacyMap,project,path,surfaceAt,controller,nearby,inFlow,flowPoint};
+  return {placeScenery,inside,legacyMap,project,path,surfaceAt,controller,nearby};
 })();
 if(typeof module!=='undefined')module.exports=WorldEngine;

@@ -161,6 +161,7 @@ def character_prompt(config, index, description):
 
 def attach_sprites(config, previous, source, archetype, level, directory, stem, animated_sprites=None, providers=None, provider_errors=None):
     theme = config["theme"]
+    config.get("world_physics", {}).pop("hazards", None)
     prompts = theme.pop("sprites", {})
     previous_theme = previous["theme"] if previous else {}
     previous_sprites = previous_theme.get("sprites", {})
@@ -211,9 +212,6 @@ def attach_sprites(config, previous, source, archetype, level, directory, stem, 
             baseline = tier_default(source,level)
             stock = baseline["theme"]["environment"]["props"]
             env["props"] = [dict(name=p) if isinstance(p,str) and p not in stock else p for p in env["props"]]
-            world = config.get("world_physics", {})
-            if "hazards" in world:
-                world["hazards"] = [dict(name=v) if isinstance(v,str) else v for v in world["hazards"]]
             stock_styles = [o.get("kind",o.get("style")) for o in scenery_items(baseline)]
             for node in scenery_items(config):
                 descriptor = node.get("kind",node.get("style"))
@@ -916,6 +914,9 @@ def world_presentation(config, request, previous):
                                      bayRightAccent=palette.get("team1", "#f2ab79")))
     plan = FLOOR_PLANS.get(config.get("archetype"), {})
     environment.update(sceneType=selected, palette=scene_palette(selected), layoutStyle=plan.get("layoutStyle", "field"))
+    architecture = {"sorter": "relay_array", "classifier": "specimen_bay"}.get(config.get("archetype"))
+    if architecture:
+        environment["architecture"] = architecture
     environment["fixtures"] = {k: plan[k] for k in ("checkpoint", "choice", "nodes") if k in plan}
     environment["platform"]["pattern"] = SCENES[selected][2]
     platform = authored.get("platform", {})
@@ -1137,7 +1138,7 @@ def generate(client, archetype, topic, theme, level, *, previous=None, root=ROOT
         messages.append({"role": "user", "content": f"Produce all tiers in ONE JSON object. Write level{level} first, "
                          'then the other level keys (level1, level2, level3). Each value may patch theme, world_physics and tilemap. When visual_keys are supplied, include environment and titleScreen patches. For physical edits return only world_physics patches. '
                          'Include only changed fields. Tier-specific mechanics and missing theme fields '
-                         'come from validated templates. L1 teaches the baseline, L2 combines cues with currents at dusk, L3 changes the decision rule or distribution under night lighting. Stay under 1400 tokens.'})
+                         'come from validated templates. L1 teaches the baseline, L2 combines cues with spaced obstacles at dusk, L3 changes the decision rule or distribution under night lighting. Stay under 1400 tokens.'})
     request = instruction or (theme + "\n" + topic).strip()
     template = copy.deepcopy(revision) if revision else tier_base(source, level, previous_config, used_layouts)
     if not previous_config and not revision:
@@ -1313,6 +1314,10 @@ def generate(client, archetype, topic, theme, level, *, previous=None, root=ROOT
             if previous_config and not retained_level and isinstance(config, dict) and isinstance(config.get("theme"), dict):
                 identity = previous_config["theme"]
                 config["theme"]["title"] = identity["title"]
+                if archetype == "Signal-Sorter":
+                    for key in ("emitterLabel", "coreALabel", "coreBLabel", "sinkLabel"):
+                        if key in identity:
+                            config["theme"][key] = identity[key]
                 if "subtitle" in identity:
                     config["theme"]["subtitle"] = identity["subtitle"]
                 else:

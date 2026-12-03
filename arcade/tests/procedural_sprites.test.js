@@ -54,22 +54,6 @@ test('props, handlers, specimens and packets retain their distinct silhouettes a
   const pulse=o=>paint(sprites.drawSignalPulse,o);
   assert.equal(new Set([pulse({}),pulse({band:1}),pulse({band:2}),pulse({dirty:true}),pulse({dx:-1})]).size,5);
 });
-test('vent chevrons use the physics corridor in tile space on a nonsquare deck',()=>{
-  const w=503,h=209,v={x:.42,y:.51,dx:.6,dy:-.8,width:1.55,length:3.2,active:true};
-  const {ctx,calls}=surface();
-  sprites.drawVentGrate(ctx,v,w,h,{now:0});
-  const firstStroke=calls.findIndex(c=>c[0]==='stroke');
-  const coords=(along,across)=>{
-    const p=engine.flowPoint(v,along,across);
-    return [Math.round(p.x*w),Math.round(p.y*h)];
-  };
-  assert.deepEqual(calls[firstStroke-2].slice(2),coords(0,-v.width/2));
-  assert.deepEqual(calls[firstStroke-1].slice(2),coords(.25,0));
-  assert.equal(calls.filter(c=>c[0]==='stroke').length,10);
-  calls.length=0;sprites.drawVentGrate(ctx,{...v,active:false},w,h);
-  assert.equal(calls.filter(c=>c[0]==='stroke').length,0);
-  assert.ok(calls.some(c=>c[0]==='fillRect'));
-});
 test('badges stay within deck bounds, clear nearby hardware and each other, and retain distinctive suffixes',()=>{
   const {ctx,calls}=surface(),bounds={x:7,y:3,width:230,height:80};
   const machine={x:80,y:48,width:45,height:23},occupied=[machine];
@@ -116,6 +100,8 @@ test('period, botanical, lab and orbital handlers have distinct silhouettes',()=
     paint(sprites.drawHandlerAvatar,{environment:{sceneType}}));
   assert.equal(new Set(suits).size,4);
   assert.equal(paint(sprites.drawHandlerAvatar,{titleScreen:{artStyle:'noir_brass'}}),suits[0]);
+  assert.equal(sprites.avatarStyle({environment:{sceneType:'space_observatory'},theme:{title:'Neighborhood Market'}}),'civilian');
+  assert.equal(sprites.avatarStyle({theme:{setting:'An orchard in spring'}}),'naturalist');
   assert.equal(suits[0].includes(JSON.stringify(['fillRect','#101c2b',-5,-30,16,7])),false);
   assert.ok(suits[3].includes(JSON.stringify(['fillRect','#101c2b',-5,-30,16,7])));
 });
