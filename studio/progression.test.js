@@ -203,12 +203,12 @@ test('card banners compose the shared scene and both class sprites as each image
   context.record=(slot,image)=>calls.push([slot,image]);
   vm.runInContext(`const choice=ProceduralSprites.drawChoice;
     ProceduralSprites.drawChoice=(ctx,x,y,s)=>{record(s.side,s.icon);choice(ctx,x,y,s);}`,context);
-  const art=vm.runInContext(`renderCardBanner({config:{archetype:'classifier',theme:{title:'Glass Hall',
+  const art=vm.runInContext(`renderCardBanner({preview_path:'/generated/test/activity.json',config:{archetype:'classifier',theme:{title:'Glass Hall',
     class0Sprite:'assets/hero.png',sprites:{class1_asset:'assets/scout.png'}}}},'/generated/test/activity.json',true)`,context);
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(art.className,'card-banner result-banner');
   assert.equal(art.children.length,1);
-  assert.equal(art.hidden,undefined);
+  assert.equal(art.hidden,false);
   assert.deepEqual(calls,[[0,undefined],[1,undefined]]);
   assert.deepEqual(images.map(i=>i.src),['hero','scout'].map(n=>'http://localhost:8000/generated/test/assets/'+n+'.png'));
   images[1].onload();images[0].onload();
@@ -280,4 +280,58 @@ test('landing cards and creation selector expose only the two featured games',as
   assert.equal(get('catalog').children.length,2);
   assert.equal(get('game').children.length,2);
   assert.deepEqual(get('catalog').children.map(card=>card.children[1].children[1].textContent),['Feature Classifier','Signal Sorter']);
+});
+
+test('generating, changing tiers and revising mount the active version in the wide header',async()=>{
+  const vm=require('node:vm');
+  for(const [game,archetype] of [['Feature-Classifier','classifier'],['Signal-Sorter','sorter']]){
+    const {get,context,listeners}=await mountStudio();
+    const frames=[],posts=[];
+    const base=require('../arcade/'+game+'/source/default.json');
+    const levels={1:'/generated/draft_L1.json',2:'/generated/draft_L2.json'};
+    const revision='/generated/revision_L2.json';
+    const scenes=['conservatory','industrial_lab','noir_street'];
+    const configs=scenes.map((sceneType,i)=>({...base,theme:{...base.theme,title:'Campaign '+i},
+      environment:{sceneType},titleScreen:{artStyle:i===2?'noir_brass':'industrial_steel'}}));
+    context.record=(canvas,data,tier)=>frames.push({canvas,data,tier});
+    vm.runInContext(`const renderPreview=cardPreview;
+      cardPreview=(canvas,data,plan,tier)=>{
+        const paint=renderPreview(canvas,data,plan,tier);
+        return (...args)=>{paint(...args);if(canvas.width===960)record(canvas,data,tier);};
+      };`,context);
+    context.fetch=async(url,opts)=>{
+      if(opts?.method==='POST'){
+        posts.push(url);
+        const revised=url.endsWith('chat-refine');
+        return {ok:true,json:async()=>({ok:true,levels:revised?{...levels,2:revision}:levels,
+          config_path:revised?revision:levels[1],config:configs[revised?2:0]})};
+      }
+      if(url===levels[2])return {ok:true,json:async()=>configs[1]};
+      if(url==='/api/catalog')return {ok:true,json:async()=>({items:[],health:{model:'test'}})};
+      throw Error('Unexpected level fetch '+url);
+    };
+    async function submit(message){
+      get('theme').value=message;
+      await get('composer').onsubmit({preventDefault(){}});
+      await new Promise(resolve=>setImmediate(resolve));
+    }
+    get('game').value=game;
+    await submit('Generate a conservatory');
+    assert.equal(frames.at(-1).data,configs[0]);
+    const stage=get('stage');
+    function send(type){
+      listeners.message({origin:context.location.origin,source:stage.contentWindow,data:{type,run:stage.src.searchParams.get('run'),
+        level:Number(stage.src.searchParams.get('level')),archetype:game,passed:true,accuracy:100,stars:3}});
+    }
+    if(archetype==='classifier'){send('ARCADE_PROGRESS');send('ARCADE_NEXT');}
+    send('ARCADE_PROGRESS');send('ARCADE_NEXT');
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(stage.src.searchParams.get('config'),levels[2]);
+    assert.equal(frames.at(-1).data,configs[1]);assert.equal(frames.at(-1).tier,2);
+    get('reviseGame').onclick();
+    await submit('Make this level noir');
+    assert.deepEqual(posts,['/api/generate','/api/chat-refine']);
+    assert.equal(frames.at(-1).data,configs[2]);assert.equal(frames.at(-1).tier,2);
+    assert.notEqual(frames.at(-1).canvas,frames[0].canvas);
+  }
 });

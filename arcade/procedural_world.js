@@ -286,6 +286,12 @@ const ProceduralWorld = (() => {
     const bottom=Math.min(17,bounds.height*.14);
     return {x:bounds.x+side,y:bounds.y+top,width:bounds.width-2*side,height:bounds.height-top-bottom};
   }
+  function dioramaPlane(bounds){
+    // Leave room for the horizon above the hardware and the deck bevel below it.
+    const scale=.95,side=40,top=32,bottom=14;
+    return {x:bounds.x+side,y:bounds.y+top,scale,
+      width:(bounds.width-2*side)/scale,height:(bounds.height-top-bottom)/scale};
+  }
   function stationPoint(style,world,count,index){
     const {leftTarget:left,rightTarget:right}=world.structures;
     const base=index%2?right:left;
@@ -419,6 +425,6 @@ const ProceduralWorld = (() => {
       ctx.drawImage(sky,0,0);atmosphere(ctx,w,h,env,p,ms);ctx.drawImage(deck,0,0);ctx.restore();
     }};
   }
-  return {environment,patternFor,stationPoint,playPlane,getDeckBounds,createRenderer};
+  return {environment,patternFor,stationPoint,playPlane,dioramaPlane,getDeckBounds,createRenderer};
 })();
 if(typeof module!=='undefined')module.exports=ProceduralWorld;

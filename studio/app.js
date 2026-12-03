@@ -21,6 +21,7 @@ const tile=document.createElement('canvas');tile.width=96;tile.height=80;glyph(t
 document.body.style.setProperty('--matrix','url('+tile.toDataURL()+')');
 function saved(item){return Object.values(item.levels)[0].startsWith('/generated/');}
 let currentCard=null, targetPath=null, session=0, pendingTimer;
+let activeBanner=null;
 let revising=false;
 function setComposerMode(edit){
   revising=Boolean(edit && active && targetPath);
@@ -49,6 +50,7 @@ function resizeInput(){
 }
 function home(){
   session++;clearInterval(pendingTimer);busy=false;active=null;path=null;targetPath=null;currentCard=null;
+  activeBanner=null;
   closeChat();$('main').append($('play'));$('play').hidden=true;$('stage').removeAttribute('src');
   $('thread').replaceChildren();$('thread').hidden=true;$('back').hidden=true;$('home').hidden=false;
   $('main').classList.remove('conversation');$('status').textContent='';$('send').disabled=false;
@@ -59,26 +61,37 @@ function turn(kind){
   node.setAttribute('aria-label',kind==='user'?'You':'Arcade Studio');$('thread').append(node);return node;
 }
 const previewPlans=fetch('/arcade/floor_plans.json').then(response=>response.json());
-function renderCardBanner(item,file,result=false){
-  const art=document.createElement('div');
+function renderCardBanner(item,file,result=false,art=document.createElement('div')){
   art.className=result?'card-banner result-banner':'card-banner';
   art.setAttribute('aria-hidden','true');
-  const scene=document.createElement('canvas');scene.width=640;scene.height=300;art.append(scene);
-  const source=item.config||fetch(file).then(response=>response.json());
+  const scene=document.createElement('canvas');
+  scene.width=result?960:640;scene.height=result?344:320;
+  art.replaceChildren(scene);art.hidden=false;
+  const source=item.config && file===item.preview_path?item.config:fetch(file).then(response=>response.json());
   Promise.all([previewPlans,source]).then(([plans,data])=>{
+    if(art.children[0]!==scene)return;
     const plan=plans[data.archetype==='orbit'?'classifier':data.archetype];
     if(!plan || !data.theme)return;
-    const tier=Number(file.match(/(?:level|_L)([123])\.json$/)?.[1]||1);
+    const tier=Number(Object.keys(item.levels||{}).find(k=>item.levels[k]===file)||file.match(/(?:level|_L)([123])\.json$/)?.[1]||1);
     const paint=cardPreview(scene,data,plan,tier),images=[];
     paint(images);
     for(const slot of [0,1]){
       const asset=data.theme['class'+slot+'Sprite']||data.theme.sprites?.['class'+slot+'_asset'];
       if(!asset)continue;
       const image=new Image();
-      image.onload=()=>{images[slot]=image;paint(images);};
+      image.onload=()=>{images[slot]=image;if(art.children[0]===scene)paint(images);};
       image.src=new URL(asset,new URL(file,location.href)).href;
     }
-  }).catch(()=>{art.hidden=true;});
+    if(result && data.archetype==='sorter' && window.requestAnimationFrame && !reduced()){
+      let previous=0;
+      const animate=now=>{
+        if(activeBanner!==art || art.children[0]!==scene || !scene.isConnected || reduced())return;
+        if(now-previous>=100){paint(images,now);previous=now;}
+        window.requestAnimationFrame(animate);
+      };
+      window.requestAnimationFrame(animate);
+    }
+  }).catch(()=>{if(art.children[0]===scene)art.hidden=true;});
   return art;
 }
 function resultCard(item,file,where,summary){
@@ -104,9 +117,11 @@ function resultCard(item,file,where,summary){
     });
     body.append(save);
   }
-  card.append(renderCardBanner(item,file,true),body);where.append(card);
+  const banner=document.createElement('div');
+  card.append(banner,body);where.append(card);
   function mount(){
     if(currentCard)currentCard.hidden=false;currentCard=open;open.hidden=true;
+    activeBanner=banner;
     card.append($('play'));targetPath=file;$('game').value=item.game;
     play(item,file);resetComposer();$('status').textContent='';
     if(!summary||document.activeElement===open)card.focus();
@@ -137,6 +152,7 @@ function play(item,file,requested,started=false,priorScore=0){
   if(tutorialComplete)unlocked=Math.max(1,unlocked);
   level=tutorialComplete||item.game==='Signal-Sorter'?Progression.enter(Math.min(unlocked,lastLevel),requested||1):0;
   path=paths[level];runId=crypto.randomUUID();
+  if(activeBanner)renderCardBanner(item,file||path,true,activeBanner);
   $('play').hidden=false;$('remixToggle').hidden=!Progression.canRemix(level,unlocked);
   if(Object.values(item.levels).includes(path))targetPath=path;
   const url=new URL('/arcade/'+item.game+'/source/index.html',location.origin);
@@ -275,7 +291,7 @@ async function send(e,revise=revising){
     const tier=Number(result.config_path.match(/_L([123])\.json$/)?.[1]||1);
     const item={...catalogItem, game, title:theme.title||catalogItem?.title, subtitle:theme.subtitle,
       levels:result.levels||catalogItem?.levels||{[tier]:result.config_path}, environment:theme.environment,
-      config:result.config, thumbnail:theme.class0Sprite||theme.sprites?.class0_asset};
+      preview_path:result.config_path,config:result.config, thumbnail:theme.class0Sprite||theme.sprites?.class0_asset};
     resultCard(item,result.config_path,reply,result.summary||result.config.theme.setting);
     if(result.message){const note=document.createElement('p');note.textContent=result.message;reply.append(note);}
     reply.scrollIntoView({block:'start',behavior:reduced()?'instant':'smooth'});

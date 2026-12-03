@@ -13,6 +13,7 @@ def test_catalog_includes_complete_arena_levels():
     for game in games:
         entry = next(item for item in items if item['game'] == game)
         assert set(entry['levels']) == {1, 2, 3}
+        assert entry['preview_path'] == entry['levels'][1]
         for level, url in entry['levels'].items():
             cfg = json.loads((server.ROOT / url[1:]).read_text())
             assert server.validate(server.GAMES / game / 'source', game, cfg, level) is None
@@ -34,6 +35,7 @@ def test_remix_creates_valid_new_revision(tmp_path, monkeypatch):
     monkeypatch.setattr(server, 'LLMClient', lambda: client)
     result = server.operation('/api/chat-refine', dict(game=game,path=url,message='Change the title'))
     level = json.loads((tmp_path / result['config_path'][1:]).read_text())
+    assert result['config'] == level
     assert level['environment']['platform']['pattern']
     cfg["theme"]["title"] = "Studio Revision"
     assert {key:level[key] for key in cfg} == cfg
@@ -148,6 +150,8 @@ def test_save_and_delete_draft_with_procedural_background(tmp_path,monkeypatch,a
     status,draft = request('api/generate',dict(game=game,topic='Samples',theme='Space lab',sprites=not animated,animated_sprites=animated))
     assert image_client.animate.call_count==(2 if animated else 0)
     assert status==200 and set(draft['levels'])=={1,2,3}
+    assert draft['config'] == json.loads((tmp_path/draft['config_path'][1:]).read_text())
+    assert draft['config']['environment']['fixtures']['nodes']['emit']['role'] == 'emitter'
     assert all(url.startswith('/generated/.tmp/') for url in draft['levels'].values())
     assert not (tmp_path/'generated'/game).exists()
     # Each saved game owns its assets and saving the same draft twice is idempotent.
@@ -160,6 +164,7 @@ def test_save_and_delete_draft_with_procedural_background(tmp_path,monkeypatch,a
         for _,art in server.artwork(cfg):
             assert (directory/art).read_bytes()==((tmp_path/data['path'][1:]).parent/art).read_bytes()
     item=next(i for i in server.catalog() if saved['config_path'] in i['levels'].values())
+    assert item['preview_path'] == saved['config_path']
     expected_asset='/assets/class1_anim.png' if animated else '/assets/class1.png'
     assert item['class1Sprite'].endswith(expected_asset) and item['backgroundSprite'] is None
     assert request('/api/saved-game',data,'DELETE')[0]==400
