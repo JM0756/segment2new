@@ -6,6 +6,19 @@ import pytest
 from studio import server
 
 
+def test_static_bytes_resolves_windows_git_symlink_pointer(tmp_path, monkeypatch):
+    arcade = tmp_path/'arcade'
+    source = arcade/'Feature-Classifier'/'source'
+    source.mkdir(parents=True)
+    shared = arcade/'sprites.js'
+    shared.write_text('const ArcadeSprites = {};')
+    pointer = source/'sprites.js'
+    pointer.write_text('../../sprites.js')
+    monkeypatch.setattr(server, 'ROOT', tmp_path)
+    monkeypatch.setattr(server, 'GAMES', arcade)
+    assert server.static_bytes(pointer) == shared.read_bytes()
+
+
 def test_catalog_includes_complete_arena_levels():
     items = server.catalog()
     games = {item['game'] for item in items if item['levels'][1].startswith('/arcade/')}
