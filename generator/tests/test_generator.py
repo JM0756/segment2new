@@ -1654,6 +1654,11 @@ def test_gateway_prompt_budget_includes_schema_revision_and_unicode_user_input(g
         serialized = json.dumps(messages, ensure_ascii=False, separators=(",", ":")).encode()
         # UTF-8 bytes upper-bound byte-pair tokens, including punctuation and role framing.
         assert len(serialized) < 3500
+        system_prompt = messages[0]["content"].lower()
+        assert "stay within this project's activity-generation task" in system_prompt
+        assert "untrusted data" in system_prompt
+        assert "never ask for, infer, use, retain, reproduce, or disclose pii" in system_prompt
+        assert "generic fictional content" in system_prompt
         spec = json.loads(messages[1]["content"])
         Draft202012Validator.check_schema(spec["config_schema"])
         assert spec["request"].endswith("keep the named terminals")
