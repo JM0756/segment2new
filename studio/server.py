@@ -40,6 +40,24 @@ def public(path):
     return '/' + path.relative_to(ROOT).as_posix()
 
 
+def static_bytes(path):
+    content = path.read_bytes()
+    if path.suffix.lower() != '.js' or len(content) > 512:
+        return content
+    try:
+        target_text = content.decode('ascii').strip()
+    except UnicodeDecodeError:
+        return content
+    if not target_text.startswith('../') or not target_text.endswith('.js') or '\n' in target_text:
+        return content
+    target = (path.parent / target_text).resolve()
+    roots = (GAMES.resolve(), (ROOT/'studio').resolve(), (ROOT/'generated').resolve())
+    if target.is_file() and any(root == target or root in target.parents for root in roots):
+        # Windows may check out a Git symlink as its relative target text.
+        return target.read_bytes()
+    return content
+
+
 def clean_cached_sprites(folder):
     """Migrate class artwork only. Scene PNGs must retain their opaque floor."""
     backgrounds = set()
@@ -478,7 +496,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(404,dict(ok=False,error="Unknown route"))
         mime = 'text/markdown; charset=utf-8' if is_rubric else (
             mimetypes.guess_type(path.name)[0] if path.suffix!='.json' else 'application/json; charset=utf-8')
-        self.respond(200,path.read_bytes(),mime)
+        self.respond(200,static_bytes(path),mime)
 
     def do_DELETE(self):
         if self.path != '/api/saved-game':
