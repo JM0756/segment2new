@@ -17,22 +17,26 @@ from uuid import uuid4
 if __package__:
     from .labels import clean_label, listed_names, sections
     from .schemas import level_schema
-    from .validator import finalize_level, normalize_aliases, repair_gameplay, normalize_level, prune_structures, strip_metadata
+    from .validator import coerce_schema_values, finalize_level, normalize_aliases, repair_gameplay, normalize_level, prune_structures, strip_metadata
     from .tilemap import clear_walking_lanes, curated_tilemap, valid_tilemap
     from .world_physics import default_world, edits_since, geometry_error, merge, patch_world
     from .settings import load_env
     from .image_client import ImageClient, ImageGenerationError, scenery_items
-    from .llm_client import APIError, GatewayTimeout, LLMClient, UnusableCompletion, parse_config
+    from .llm_client import (
+        APIError, GatewayTimeout, LLMClient, UnusableCompletion, completion_text, parse_config,
+    )
     from .prompts import UI_KEYS, KNOBS, CLASSIFIER, PROMPT_VERSION, SPRITE_STYLE, build_messages
 else:
     from labels import clean_label, listed_names, sections
     from schemas import level_schema
-    from validator import finalize_level, normalize_aliases, repair_gameplay, normalize_level, prune_structures, strip_metadata
+    from validator import coerce_schema_values, finalize_level, normalize_aliases, repair_gameplay, normalize_level, prune_structures, strip_metadata
     from tilemap import clear_walking_lanes, curated_tilemap, valid_tilemap
     from world_physics import default_world, edits_since, geometry_error, merge, patch_world
     from settings import load_env
     from image_client import ImageClient, ImageGenerationError, scenery_items
-    from llm_client import APIError, GatewayTimeout, LLMClient, UnusableCompletion, parse_config
+    from llm_client import (
+        APIError, GatewayTimeout, LLMClient, UnusableCompletion, completion_text, parse_config,
+    )
     from prompts import UI_KEYS, KNOBS, CLASSIFIER, PROMPT_VERSION, SPRITE_STYLE, build_messages
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1049,12 +1053,24 @@ def tier_base(source, level, previous):
     return config
 
 
+def unwrap_config(data):
+    while isinstance(data, dict):
+        wrapper = next((key for key in ("config", "game", "level") if isinstance(data.get(key), dict)), None)
+        if wrapper is None:
+            break
+        content = data.pop(wrapper)
+        data = merge(content, data)
+        lift_ui(data, ui_fields(content))
+    return data
+
+
 def unpack_levels(response, level, schema=None):
     try:
         data = strip_metadata(parse_config(response))
     except ValueError:
         # A token cap may cut off a later tier after the anchor object has closed.
-        match = re.match(r'^\s*(?:```json\s*)?\{\s*"level' + str(level) + r'"\s*:\s*', response or "")
+        response = completion_text(response)
+        match = re.search(r'\{\s*"level' + str(level) + r'"\s*:\s*', response)
         if not match:
             raise
         levels = {}
@@ -1076,18 +1092,15 @@ def unpack_levels(response, level, schema=None):
         data = levels
     if not isinstance(data, dict):
         return {}
-    while isinstance(data.get("config"),dict):
-        data = {**data.pop("config"), **data}
-    game = data.get("game")
-    if isinstance(game, dict):
-        data = {**game, **{key: value for key, value in data.items() if key != "game"}}
-        lift_ui(data, ui_fields(game))
+    data = unwrap_config(data)
     levels = data.pop("levels", None)
-    if isinstance(levels, list) and all(type(n) is int for n in levels):
-        data["levels"] = levels
+    if isinstance(levels, list) and all(str(n) in ("1", "2", "3") for n in levels):
+        data["levels"] = [int(n) for n in levels]
     elif isinstance(levels, list):
+        levels = [unwrap_config(entry) for entry in levels if isinstance(entry, dict)]
+        first_tier = level if len(levels) == 1 else 1
         levels = {f"level{entry.get('tier',entry.get('level',number))}": entry
-                  for number,entry in enumerate(levels,1) if isinstance(entry,dict)}
+                  for number,entry in enumerate(levels, first_tier)}
     if isinstance(levels, dict):
         for number in (1, 2, 3):
             key = f"level{number}"
@@ -1098,19 +1111,19 @@ def unpack_levels(response, level, schema=None):
         data.setdefault(f"level{level}", {})
         # A tier may refer to IDs declared once on the campaign envelope.
         identities = {}
+        identity_keys = {"classes", "categories", "cores", "terminals", "nodes"}
         for owner in (data, data.get("theme"), data.get("mechanics")):
             if isinstance(owner, dict):
-                identities.update({k:owner[k] for k in ("classes","categories","cores","terminals") if k in owner})
+                identities.update({k:owner[k] for k in owner.keys() & identity_keys})
         if schema is not None:
             normalize_aliases(data, schema)
         for number in (1, 2, 3):
             entry = data.get(f"level{number}")
             if not isinstance(entry, dict):
                 continue
-            while isinstance(entry.get("config"),dict):
-                entry = data[f"level{number}"] = {**entry.pop("config"), **entry}
+            entry = data[f"level{number}"] = unwrap_config(entry)
             if schema is not None:
-                if not any(isinstance(owner, dict) and owner.keys() & {"classes","categories","cores","terminals"}
+                if not any(isinstance(owner, dict) and owner.keys() & identity_keys
                            for owner in (entry, entry.get("theme"), entry.get("mechanics"))):
                     entry.update(copy.deepcopy(identities))
                 normalize_aliases(entry, schema)
@@ -1179,6 +1192,7 @@ def generate(client, archetype, topic, theme, level, *, previous=None, root=ROOT
     recoverable = False
     fallback_for_schema = False
     repair = None
+    validation_failure = None
     prior_patch = {}
     for attempt in range(1, 5):
         local = fallback_for_schema or attempt == 4
@@ -1193,11 +1207,11 @@ def generate(client, archetype, topic, theme, level, *, previous=None, root=ROOT
         try:
             physics_patch = None
             if local:
-                if progress:
-                    progress(f"Level {level} · building local fallback")
-                fallback_reason = (f"Level {level} response failed validation. Using the local tier template."
-                                   if fallback_for_schema and not api_errors and "json_parse_error" not in failures else
+                fallback_reason = (f"Level {level} response failed validation ({validation_failure}). "
+                                   "Using the local tier template." if validation_failure else
                                    "No usable gateway completion. Using the local tier template.")
+                if progress:
+                    progress(fallback_reason)
                 original = (revision_levels or {}).get(level) if (bundle or {}).get("_physics_revision") else None
                 config = copy.deepcopy(original or template)
                 if fallback_for_schema and bundle is not None and not previous:
@@ -1214,10 +1228,11 @@ def generate(client, archetype, topic, theme, level, *, previous=None, root=ROOT
                 if bundle is not None and instruction:
                     bundle["_cue_request"] = instruction
             elif bundle is None or not previous or repair:
+                campaign_request = bundle is not None and repair is None
                 messages = build_messages(source, archetype, topic, instruction or theme, level,
                                           revision or label_source, generate_sprites, prior_tier,
-                                          bundle=bundle is not None and not repair, revision=revision is not None, repair=repair)
-                response = client.complete(messages, single_request=True) if bundle is not None else client.complete(messages)
+                                          bundle=campaign_request, revision=revision is not None, repair=repair)
+                response = client.complete(messages, single_request=bundle is not None)
                 if bundle is not None:
                     levels = unpack_levels(response, level, schema)
                     key = f"level{level}"
@@ -1242,6 +1257,8 @@ def generate(client, archetype, topic, theme, level, *, previous=None, root=ROOT
                 lift_ui(entry, shared_ui)
                 normalize_aliases(entry, schema)
                 if isinstance(entry, dict):
+                    if archetype in ("Feature-Classifier", "Signal-Sorter"):
+                        coerce_schema_values(entry, schema)
                     for key in entry.keys() - schema["properties"].keys():
                         del entry[key]
                 if (isinstance(entry, dict) and entry.get("archetype") in (archetype, exemplar["archetype"])
@@ -1443,8 +1460,11 @@ def generate(client, archetype, topic, theme, level, *, previous=None, root=ROOT
                 break
             print(f"Level {level} validation failed", flush=True)
             category = "schema_validation_error"
-            if archetype in ("Feature-Classifier","Signal-Sorter") and (bundle is not None or level > 1):
-                fallback_for_schema = attempt >= 2
+            validation_failure = error.splitlines()[0]
+            if len(validation_failure) > 320:
+                validation_failure = validation_failure[:160] + "…" + validation_failure[-159:]
+            if archetype in ("Feature-Classifier","Signal-Sorter"):
+                fallback_for_schema = attempt >= (2 if bundle is not None or level > 1 else 3)
             else:
                 fallback_for_schema = bundle is not None or level in (2, 3)
         failures.append(category)

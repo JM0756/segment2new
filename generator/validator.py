@@ -66,7 +66,7 @@ def _classifier_features(payload, mechanics):
 
 def _label(value):
     if isinstance(value, dict):
-        value = next((value[k] for k in ("label", "displayName", "name", "id") if value.get(k)), "")
+        value = next((value[k] for k in ("label", "displayName", "name", "id", "slug") if value.get(k)), "")
     return str(value).strip() if isinstance(value, (str, int)) else ""
 
 
@@ -82,8 +82,9 @@ def _entries(value):
 def _side(value, definitions):
     key = _label(value).casefold()
     for index, entry in enumerate(definitions[:2]):
-        names = [_label(entry), *(_object(entry).get(k) for k in ("id", "name", "label"))]
-        if key and any(key == str(name).casefold() for name in names if name is not None):
+        names = [_label(entry), *(_object(entry).get(k) for k in ("id", "slug", "name", "label"))]
+        if key and (key == _identifier(_object(entry)) or
+                    any(key == str(name).casefold() for name in names if name is not None)):
             return index
     key = re.sub(r"[\s_-]", "", key)
     if key in ("a", "0", "low", "alpha", "classa", "corea", "left"):
@@ -95,6 +96,11 @@ def _side(value, definitions):
 
 def _field_value(record, keys):
     return next((record[key] for key in keys if key in record), None)
+
+
+def _identifier(record):
+    value = record.get("id") or record.get("slug")
+    return str(value) if value else re.sub(r"[^\w]+", "-", _label(record).casefold()).strip("-")
 
 
 def _feature_specs(raw):
@@ -135,47 +141,54 @@ def _game_aliases(payload, theme, mechanics, kind):
                     continue
                 del node[key]
                 for spec in specs:
-                    if isinstance(spec, dict) and spec.get("id"):
-                        if spec.get("name") and spec["name"] != spec["id"]:
+                    if isinstance(spec, dict) and (identifier := spec.get("id") or spec.get("slug")):
+                        if spec.get("name") and spec["name"] != identifier:
                             spec.setdefault("label", spec["name"])
-                        spec["name"] = str(spec.pop("id"))
+                        spec["name"] = str(identifier)
                     elif isinstance(spec, dict) and _label(spec):
                         spec.setdefault("name", _label(spec))
                 mechanics.setdefault("features", specs)
                 break
             if isinstance(mechanics.get("features"), list):
                 break
-        items = take("fieldTest", "specimens")
+        items = take("fieldTest", "specimens", "items", "cases")
         if isinstance(items, dict):
-            items = items.get("cases", items.get("items", items.get("specimens")))
-        if isinstance(items, list):
-            mechanics.setdefault("curveballs", items)
-        for case in _entries(mechanics.get("curveballs")):
+            container = _field_value(items, ("cases", "items", "specimens"))
+            if container is not None:
+                items = container
+        if isinstance(items, (list, dict)):
+            mechanics.setdefault("curveballs", _entries(items))
+        cases = _entries(mechanics.get("curveballs"))
+        if isinstance(mechanics.get("curveballs"), dict):
+            mechanics["curveballs"] = cases
+        for case in cases:
             if isinstance(case, dict):
                 if not isinstance(case.get("item"), dict):
                     for key in ("features", "cues", "signals", "traits", "attributes"):
                         if isinstance(case.get(key), dict):
                             case["item"] = case.pop(key)
                             break
-                target = _field_value(case, ("target", "class", "classId", "label", "groundTruth", "ground_truth"))
+                target = _field_value(case, ("target", "class", "classId", "groundTruth", "ground_truth", "label"))
                 if target is not None:
                     side = _side(target, classes or _entries(theme.get("options")))
                     if side is not None:
                         case["target"] = side
     elif kind == "sorter":
-        terminals = _entries(take("cores", "terminals"))
+        terminals = _entries(take("cores", "terminals", "nodes"))
         cores = [None, None]
         unnamed = []
         for terminal in terminals:
             descriptor = _object(terminal)
-            key = re.sub(r"[\s_-]", "", str(descriptor.get("id", "")).lower())
-            role = descriptor.get("role")
+            key = re.sub(r"[\s_-]", "", _identifier(descriptor).lower())
+            role = str(descriptor.get("role", "")).lower()
             if key in ("sink", "ground", "groundsink") or role == "sink":
                 theme.setdefault("sinkLabel", _label(terminal))
             elif key in ("emit", "emitter") or role == "emitter":
                 theme.setdefault("emitterLabel", _label(terminal))
             elif key in ("corea", "coreb", "alpha", "beta", "low", "high"):
                 cores[int(key in ("coreb", "beta", "high"))] = terminal
+            elif role in ("filter", "switch", "inverter", "relay") or key in ("flt", "inv"):
+                continue
             else:
                 unnamed.append(terminal)
         for index in range(2):
@@ -184,18 +197,18 @@ def _game_aliases(payload, theme, mechanics, kind):
         for key, entry in zip(("coreALabel", "coreBLabel"), cores):
             if _label(entry):
                 theme.setdefault(key, _label(entry))
-        packets = take("packets", "waves")
+        packets = take("packets", "waves", "items")
         if isinstance(packets, dict):
-            packets = packets.get("packets", list(packets.values()))
+            packets = packets.get("packets", packets.get("items", list(packets.values())))
         if isinstance(packets, list):
             samples = []
             targets = cores if any(cores) else [theme.get("coreALabel"), theme.get("coreBLabel")]
             for wave in packets:
-                batch = wave.get("packets", [wave]) if isinstance(wave, dict) else wave
+                batch = wave.get("packets", wave.get("items", [wave])) if isinstance(wave, dict) else wave
                 for packet in batch if isinstance(batch, list) else [batch]:
                     band = packet
                     if isinstance(packet, dict):
-                        band = _field_value(packet, ("target", "core", "terminal", "band", "type", "label"))
+                        band = _field_value(packet, ("target", "core", "terminal", "node", "band", "type", "label"))
                     side = _side(band, targets)
                     samples.append(len(samples) % 2 if side is None else side)
             mechanics.setdefault("samples", samples)
@@ -299,18 +312,18 @@ def repair_gameplay(config, level, defaults):
         raw = _object(case.get("item"))
         side = _side(case.get("target"), theme["options"])
         if side is None:
-            val = raw.get(core["name"])
+            val = _label(raw.get(core["name"]))
             side = values.index(val) if val in values else i % 2
         item = {}
         for f in m["features"]:
             name = f["name"]
-            val = raw.get(name)
+            val = _label(raw.get(name))
             if f is core:
                 val = values[side]
             elif val not in f["values"]:
                 val = f["values"][(1 - side) if f is shortcut else i % 2]
             item[name] = val
-        id_ = str(case.get("id") or f"case-{i+1}")
+        id_ = _identifier(case) or f"case-{i+1}"
         while id_ in ids:
             id_ += "-2"
         ids.add(id_)
@@ -393,10 +406,45 @@ def prune_structures(value, schema):
             prune_structures(value[key], child_schema)
 
 
+def coerce_schema_values(value, schema):
+    """Coerce numeric strings only in numeric fields and fill declared IDs."""
+    if isinstance(value, dict):
+        schema = next((s for s in schema.get("oneOf", []) if s.get("type") == "object"), schema)
+        fields = schema.get("properties", {})
+        for key in ("id", "slug"):
+            if key in fields and not value.get(key) and (identifier := _identifier(value)):
+                value[key] = identifier
+        for key, item in value.items():
+            child = fields.get(key, schema.get("additionalProperties"))
+            if isinstance(child, dict):
+                value[key] = coerce_schema_values(item, child)
+    elif isinstance(value, list) and isinstance(schema.get("items"), dict):
+        value = [coerce_schema_values(item, schema["items"]) for item in value]
+    elif isinstance(value, str) and schema.get("type") in ("integer", "number"):
+        text = value.strip()
+        if re.fullmatch(r"[+-]?[0-9]+", text):
+            try:
+                return int(text)
+            except ValueError:
+                return value
+        try:
+            number = float(text)
+        except ValueError:
+            return value
+        if isfinite(number):
+            if schema["type"] == "number":
+                return number
+            if number.is_integer():
+                return int(number)
+    return value
+
+
 def normalize_level(payload, defaults, level, schema=None):
     result = strip_metadata(payload) if isinstance(payload, dict) else {}
     if schema is not None:
         normalize_aliases(result, schema)
+        if defaults["archetype"] in ("classifier", "sorter"):
+            coerce_schema_values(result, schema)
     for key in ("theme", "mechanics", "environment", "titleScreen"):
         value = result.get(key)
         if isinstance(value, str) and value.strip() and key in ("theme", "titleScreen"):

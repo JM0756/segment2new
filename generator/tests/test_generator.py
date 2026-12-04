@@ -84,11 +84,11 @@ def test_validator_error_is_returned_verbatim(tmp_path):
 
 def test_retry_cap(tmp_path):
     path, row, client = run(tmp_path, ["{", APIError("offline"), '{"archetype":"invalid"}'])
-    assert path is None and not row["passed"] and not row["first_pass_success"]
+    assert path and row["passed"] and not row["first_pass_success"]
     assert row["attempts"] == client.complete.call_count == 3
     assert row["failure_categories"] == ["json_parse_error","api_error","schema_validation_error"]
     assert row["api_errors"] == [{"attempt": 2, "message": "offline"}]
-    assert not (tmp_path / "generated").exists()
+    assert "Level 1 response failed validation ($.archetype:" in row["fallback_reason"]
 
 
 def test_pair(tmp_path):
@@ -147,7 +147,8 @@ def test_gateway_request(monkeypatch, base):
     assert args["timeout"] == 25
     assert args["headers"]["Authorization"] == "Bearer test-key"
     assert args["headers"]["User-Agent"] == "ur2phd-generator/1.0"
-    assert args["json"]["model"] == "auto" and args["json"]["max_tokens"] == 1400
+    assert args["json"]["model"] == "auto" and args["json"]["max_tokens"] == 4096
+    assert args["json"]["temperature"] == 0.4
 
 
 @pytest.mark.parametrize("status", [502, 503])
@@ -174,6 +175,8 @@ def test_bundle_timeout_still_builds_three_valid_tiers(tmp_path, monkeypatch, ga
     paths = [first] + [generate(client,game,"Science","Forest",n,previous=first,**opts) for n in (2,3)]
     assert send.call_count == 1
     assert send.call_args.kwargs["json"]["response_format"] == {"type":"json_object"}
+    assert send.call_args.kwargs["json"]["max_tokens"] == 4096
+    assert send.call_args.kwargs["json"]["temperature"] == 0.4
     assert len({json.loads(p.read_text())["theme"]["environment"]["layout"] for p in paths}) == 1
 
 
@@ -1156,24 +1159,27 @@ def test_empty_generation_retries_then_uses_gateway_config(tmp_path, monkeypatch
 @pytest.mark.parametrize("prefix,suffix", [("Here is the config:\n", "\nDone."),
                                           ("```json\n", "\n```")])
 def test_completion_extracts_object_and_repairs_trailing_commas(prefix, suffix):
-    result = cli.parse_config(prefix + '{"label":"comma, } stays","levels":[{"n":1,},],}' + suffix)
-    assert result == {"label":"comma, } stays","levels":[{"n":1}]}
+    result = cli.parse_config(prefix + '{"label":"comma, } and <think>literal</think> stay","levels":[{"n":1,},],}' + suffix)
+    assert result == {"label":"comma, } and <think>literal</think> stay","levels":[{"n":1}]}
 
 
-@pytest.mark.parametrize("status", [200, 429])
-def test_gateway_retries_empty_or_rate_limited_completion(monkeypatch, status):
+@pytest.mark.parametrize("status,finish_reason", [(200, None), (200, "length"), (429, None)])
+def test_gateway_retries_with_same_output_budget(monkeypatch, status, finish_reason):
     valid = Mock(status_code=200)
     valid.json.return_value = {"choices":[{"message":{"content":"{}"}}]}
     first = Mock(status_code=status)
-    first.json.side_effect = ValueError("Empty body")
+    if finish_reason:
+        first.json.return_value = {"choices":[{"message":{"content":'{"level":'},
+                                              "finish_reason":finish_reason}]}
+    else:
+        first.json.side_effect = ValueError("Empty body")
     send = Mock(side_effect=[first, valid])
     pause = Mock()
     monkeypatch.setattr("generator.llm_client.requests.post", send)
     monkeypatch.setattr("generator.llm_client.sleep", pause)
     assert LLMClient().complete([]) == "{}"
     pause.assert_called_once_with(1.5)
-    if status == 200:
-        assert send.call_args_list[1].kwargs["json"]["max_tokens"] > send.call_args_list[0].kwargs["json"]["max_tokens"]
+    assert [call.kwargs["json"]["max_tokens"] for call in send.call_args_list] == [4096, 4096]
 
 def test_open_scenery_assets_validate_and_reuse_pixellab_cache(tmp_path,monkeypatch):
     source=ARCADE/"Feature-Classifier/source"
@@ -1793,3 +1799,67 @@ def test_campaign_ids_and_specimen_cues_supply_missing_feature_values(tmp_path):
     assert cfg["mechanics"]["class_rule"] == {"feature":"seal","class_a_value":"wax","class_b_value":"foil"}
     assert cfg["mechanics"]["curveballs"][0]["item"] == {"seal":"foil","trim":"blue"}
     assert cfg["theme"]["featureLabels"]["seal"] == "Ticket Seal"
+
+
+@pytest.mark.parametrize("model", ["GPT-OSS 120B", "Llama 3.3 70B", "GLM 4.7 Flash"])
+@pytest.mark.parametrize("game", ["Feature-Classifier", "Signal-Sorter"])
+def test_open_weights_completion_normalizes_before_validation(tmp_path, monkeypatch, model, game):
+    if game == "Feature-Classifier":
+        patch = {
+            "categories": [{"slug": "clay", "name": "Clay Keeper"}, {"name": "Stone Keeper"}],
+            "cues": [{"slug": "seal", "name": "Seal Mark", "role": "causal", "values": ["wax", "foil"]},
+                     {"name": "trim", "role": "shortcut", "values": ["plain", "striped"]}],
+            "items": [{"name": "Harbor Arrival", "groundTruth": "stone-keeper",
+                       "signals": {"trim": "plain"}, "unexpected": True}],
+            "mechanics": {"training_pool": {"size": "6", "bias_strength": "0.8", "extra": True}},
+        }
+    else:
+        patch = {
+            "nodes": [{"role": "switch", "name": "Auxiliary Toggle"},
+                      {"slug": "core-b", "label": "Surface Buoy"}, {"slug": "core-a", "name": "Dive Bay"}],
+            "items": [{"node": "core-b"}, {"target": "core-a"}, "1"],
+            "mechanics": {"pace": "1.5", "unexpected": True},
+        }
+    patch["environment"] = {"weather": {"intensity": "0.25", "unknown": "extra"}}
+    patch["world_physics"] = {"obstacles": [{"name": "Stone Crate", "x": "0.125", "y": "0.82",
+                                            "w": "0.055", "h": "0.08", "kind": "crate"}]}
+    answer = json.dumps({"game": {"config": {"levels": [{"level": {"tier": "1", "config": patch}}]}}})
+    reply = ("Plan {placeholder}. <THINK>Discard this draft {\"theme\": 91}</THINK>\n"
+             "Here is the requested config. <think>{}</think>\n\x60\x60\x60json\n" + answer +
+             "\n\x60\x60\x60\nReady to play.")
+    response = Mock(status_code=200)
+    response.json.return_value = {"model": model, "choices": [{"message": {"content": reply}}]}
+    send = Mock(return_value=response)
+    monkeypatch.setattr("generator.llm_client.requests.post", send)
+    log = tmp_path / "log"
+    path = generate(LLMClient(), game, "Signals", "Harbor research", 1, root=tmp_path, log=log)
+    assert json.loads(log.read_text())["first_pass_success"]
+    send.assert_called_once()
+    cfg = json.loads(path.read_text())
+    assert cfg["world_physics"]["obstacles"][0]["id"] == "stone-crate"
+    assert cfg["environment"]["weather"]["intensity"] == 0.25
+    assert "unknown" not in cfg["environment"]["weather"]
+    m, theme = cfg["mechanics"], cfg["theme"]
+    if game == "Feature-Classifier":
+        assert theme["options"] == ["Clay Keeper", "Stone Keeper"]
+        assert m["training_pool"] == {"size": 6, "bias_strength": 0.8}
+        assert m["curveballs"][0]["id"] == "harbor-arrival"
+        assert m["curveballs"][0]["item"] == {"seal": "foil", "trim": "plain"}
+        assert "unexpected" not in m["curveballs"][0]
+    else:
+        assert [theme["coreALabel"], theme["coreBLabel"]] == ["Dive Bay", "Surface Buoy"]
+        assert m == {"pace": 1.5, "samples": [1, 0, 1, 1, 0]}
+
+
+@pytest.mark.parametrize("game", ["Feature-Classifier", "Signal-Sorter"])
+def test_schema_failure_reaches_retry_and_fallback_status(tmp_path, game):
+    client = Mock(model="mock-gateway")
+    client.complete.return_value = '{"level":{"config":{"theme":{"title":42}}}}'
+    progress = Mock()
+    path = generate(client, game, "Signals", "Harbor", 1, bundle={}, progress=progress,
+                    root=tmp_path, log=tmp_path/"log", raise_on_failure=True)
+    diagnostic = "$.theme.title: 42 is not of type 'string'"
+    assert diagnostic in json.loads(client.complete.call_args.args[0][1]["content"])["validation_error"]
+    meta = json.loads(path.with_suffix(".meta.json").read_text())
+    assert meta["fallback_reason"] == f"Level 1 response failed validation ({diagnostic}). Using the local tier template."
+    assert progress.call_args.args == (meta["fallback_reason"],)

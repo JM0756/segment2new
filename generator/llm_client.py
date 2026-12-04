@@ -7,6 +7,8 @@ from time import sleep
 import requests
 from urllib3.exceptions import ReadTimeoutError
 
+LEVEL_OUTPUT_TOKENS = 4096
+
 
 class APIError(Exception):
     pass
@@ -20,26 +22,36 @@ class UnusableCompletion(APIError):
     pass
 
 
-def parse_config(text):
+def completion_text(text):
     if not isinstance(text, str):
         raise ValueError("Chat completion contained no text")
-    text = re.sub(r"^\s*<think>.*?</think>", "", text, count=1, flags=re.S).strip()
+    return re.sub(r'("(?:[^"\\]|\\.)*")|<think\b[^>]*>.*?</think\s*>',
+                  lambda match: match[1] or "", text, flags=re.I | re.S).strip()
+
+
+def parse_config(text):
+    text = completion_text(text)
     if not text:
         raise ValueError("Chat completion was empty")
-    fenced = re.search(r"```(?:json)?\s*(.*?)\s*```", text, re.I | re.S)
-    if fenced and "{" in fenced[1]:
-        text = fenced[1].strip()
-    start = text.find("{")
-    if start < 0:
-        raise ValueError("Chat completion contained no JSON object")
-    # Match strings first so commas and braces inside labels remain literal.
-    text = re.sub(r'("(?:[^"\\]|\\.)*")|,(?=\s*[}\]])',
-                  lambda m: m[1] or "", text[start:])
-    try:
-        config, _ = json.JSONDecoder(parse_constant=reject_constant).raw_decode(text)
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"Chat completion contained malformed JSON: {exc.msg}") from exc
-    return config
+    fenced = re.findall(r"```(?:json)?\s*(.*?)\s*```", text, re.I | re.S)
+    decoder = json.JSONDecoder(parse_constant=reject_constant)
+    error = None
+    sections = [text, *fenced] if text.startswith("{") else [*fenced, text]
+    for section in sections:
+        # Ignore prose placeholders such as {name}. Decode from the outer opening
+        # brace so nested objects and braces inside strings stay intact.
+        start = re.search(r'\{\s*(?="|\}|$)', section)
+        if not start:
+            continue
+        candidate = re.sub(r'("(?:[^"\\]|\\.)*")|,(?=\s*[}\]])',
+                           lambda m: m[1] or "", section[start.start():])
+        try:
+            return decoder.raw_decode(candidate)[0]
+        except json.JSONDecodeError as exc:
+            error = exc
+    if error is not None:
+        raise ValueError(f"Chat completion contained malformed JSON: {error.msg}") from error
+    raise ValueError("Chat completion contained no JSON object")
 
 
 def reject_constant(value):
@@ -64,7 +76,8 @@ class LLMClient:
         }
         if self.key:
             headers["Authorization"] = f"Bearer {self.key}"
-        payload = {"model": self.model, "messages": messages, "stream": False, "max_tokens": 1400}
+        payload = {"model": self.model, "messages": messages, "stream": False,
+                   "max_tokens": LEVEL_OUTPUT_TOKENS, "temperature": 0.4}
         if single_request:
             payload["response_format"] = {"type": "json_object"}
         for attempt in range(1 if single_request else 2):
@@ -95,7 +108,6 @@ class LLMClient:
                     return result
                 if retry:
                     sleep(1.5)
-                    payload = {**payload, "max_tokens": 2000}
                     continue
                 raise UnusableCompletion("Chat endpoint returned no usable completion text")
             except requests.RequestException as exc:
