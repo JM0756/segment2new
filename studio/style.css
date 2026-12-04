@@ -13,6 +13,9 @@ dialog{border:1px solid var(--border);border-radius:12px;color:var(--text-primar
 .result:focus-visible{outline:3px solid var(--accent);outline-offset:3px}html{scroll-padding:1rem}textarea::placeholder{opacity:1}
 #catalog{grid-template-columns:repeat(2,minmax(0,1fr))}.card-body{position:relative}
 .saved-game{display:grid;gap:4px}.saved-game>button:last-child{justify-self:end}
+.rubric-link{display:inline-block;margin:8px 8px 0;color:var(--text-secondary);font-size:.85rem}.rubric-link:hover{color:var(--accent)}
+.assistant-answer{white-space:pre-wrap;line-height:1.65}.rubric-summary{margin-top:14px;color:var(--text-secondary);font-size:.9rem}
+.rubric-summary summary{color:var(--accent);cursor:pointer}.rubric-summary ul{padding-left:1.4rem}.rubric-feedback{border-left:2px solid var(--border)}
 .stage-fullscreen-root{position:relative;isolation:isolate}.stage-fullscreen-root iframe{width:100%;height:clamp(440px,64vh,740px)}
 #play:fullscreen{display:block;width:100vw;height:100vh;margin:0;padding:0;border:0}#play:fullscreen iframe{width:100%;height:100%}
 .stage-controls{

@@ -29,6 +29,7 @@ load_env(ROOT / '.env')
 from generator.image_client import clean_sprite_background, scenery_items
 from generator.generate import ARCHETYPES, GAMES, generate, validate
 from generator.llm_client import LLMClient, APIError, normalize_base
+from studio.chat_assistant import chat_operation
 
 progress_messages = {}
 progress_lock = Lock()
@@ -302,6 +303,8 @@ def library_change(data, delete=False):
 
 
 def operation(endpoint, data):
+    if endpoint == '/api/chat':
+        return chat_operation(data)
     game = data['game']
     if game not in ARCHETYPES:
         raise ValueError('Unknown archetype')
@@ -467,11 +470,15 @@ class Handler(BaseHTTPRequestHandler):
         if route=='/api/catalog':
             return self.respond(200,dict(items=catalog(), health=gateway_status()))
         path=(ROOT / (route.lstrip('/') or 'studio/index.html')).resolve()
-        if not any(parent in path.parents for parent in [GAMES,ROOT/'studio',ROOT/'generated']):
+        rubric_doc = (ROOT/'RUBRIC_README.md').resolve()
+        is_rubric = path == rubric_doc
+        if not is_rubric and not any(parent in path.parents for parent in [GAMES,ROOT/'studio',ROOT/'generated']):
             return self.respond(404,dict(ok=False,error="Unknown route"))
-        if path.suffix not in ('.html','.js','.css','.json','.png') or not path.is_file():
+        if (path.suffix not in ('.html','.js','.css','.json','.png') and not is_rubric) or not path.is_file():
             return self.respond(404,dict(ok=False,error="Unknown route"))
-        self.respond(200,path.read_bytes(),mimetypes.guess_type(path.name)[0] if path.suffix!='.json' else 'application/json; charset=utf-8')
+        mime = 'text/markdown; charset=utf-8' if is_rubric else (
+            mimetypes.guess_type(path.name)[0] if path.suffix!='.json' else 'application/json; charset=utf-8')
+        self.respond(200,path.read_bytes(),mime)
 
     def do_DELETE(self):
         if self.path != '/api/saved-game':
@@ -485,7 +492,7 @@ class Handler(BaseHTTPRequestHandler):
     def change_library_or_generate(self, delete=False):
         if not self.local() or self.headers.get('Origin') not in (None,'http://'+self.headers['Host']):
             return self.respond(403,dict(ok=False,error="Local requests only"))
-        if self.path not in ('/api/generate','/api/chat-refine','/api/settings','/api/save-game') and not delete:
+        if self.path not in ('/api/generate','/api/chat-refine','/api/chat','/api/settings','/api/save-game') and not delete:
             return self.respond(404,dict(ok=False,error="Unknown route"))
         try:
             size=int(self.headers.get('Content-Length',0))
