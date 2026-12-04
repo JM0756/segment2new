@@ -17,7 +17,7 @@ from uuid import uuid4
 if __package__:
     from .labels import clean_label, listed_names, sections
     from .schemas import level_schema
-    from .validator import finalize_level, normalize_aliases, normalize_level, prune_structures, strip_metadata
+    from .validator import finalize_level, normalize_aliases, repair_gameplay, normalize_level, prune_structures, strip_metadata
     from .tilemap import clear_walking_lanes, curated_tilemap, valid_tilemap
     from .world_physics import default_world, edits_since, geometry_error, merge, patch_world
     from .settings import load_env
@@ -27,7 +27,7 @@ if __package__:
 else:
     from labels import clean_label, listed_names, sections
     from schemas import level_schema
-    from validator import finalize_level, normalize_aliases, normalize_level, prune_structures, strip_metadata
+    from validator import finalize_level, normalize_aliases, repair_gameplay, normalize_level, prune_structures, strip_metadata
     from tilemap import clear_walking_lanes, curated_tilemap, valid_tilemap
     from world_physics import default_world, edits_since, geometry_error, merge, patch_world
     from settings import load_env
@@ -64,7 +64,7 @@ def validate(source, archetype, config, level, *, normalized=False):
     if "world_physics" in config:
         error = geometry_error(config["world_physics"])
         if error:
-            return error
+            return "$.world_physics: " + error
     m, t = config["mechanics"], config["theme"]
     if archetype in KNOBS:
         field, counts = KNOBS[archetype]
@@ -644,9 +644,22 @@ def short_label(text):
 def prompt_classes(text):
     fields = sections(text)
     if fields.get("classes"):
+        quoted = re.findall(QUOTED, fields["classes"])
+        if len(quoted) == 2:
+            return [clean_label(name) for name in quoted]
         names = listed_names(fields["classes"])
         if len(names) >= 2:
             return names[:2]
+    # Named slots can occur far apart, alongside a quoted setting or game title.
+    one_based = re.search(r"(?i)\b(?:class|core|terminal)\s*2\b", text)
+    slots = ("(?:a|1)", "(?:b|2)") if one_based else ("(?:a|0)", "(?:b|1)")
+    labelled = [re.search(r"(?i:\b(?:class|core|terminal|bay)\s*" + slot +
+                          r"\b\s*(?:(?:named|called|is)\s*|[:=–—-]\s*)?)" + QUOTED, text) for slot in slots]
+    if all(labelled):
+        return [clean_label(match[1]) for match in labelled]
+    routed = re.findall(r"(?i:\b(?:to|into)\s+(?:the\s+)?)" + QUOTED, text)
+    if len(routed) == 2:
+        return [clean_label(name) for name in routed]
     label = "(" + NAME + ")"
     separator = r"\s*(?i:versus|vs\.?|and|from|or|/|,)\s*"
     prefix = r"(?i:\b(?:classes|classify|distinguish|classifying|sorting|sort)\s*(?:are|between)?\s*[:=]?\s*)"
@@ -753,7 +766,7 @@ def apply_local_prompt(config, request, revision, title_hint, level=1):
         if themed:
             theme.update(setting=f"Route the carrier stream through {location}.", emitterLabel=f"{location} Emitter",
                          coreALabel=f"{location} A", coreBLabel=f"{location} B", sinkLabel=f"{location} Sink")
-        names = listed_names(sections(request).get("classes", "")) or cores or prompt_classes(request) or []
+        names = prompt_classes(request) or cores
         for key, name in zip(("coreALabel", "coreBLabel"), dict.fromkeys(names)):
             theme[key] = name
         if sinks:
@@ -1060,9 +1073,11 @@ def unpack_levels(response, level, schema=None):
             if not following:
                 break
             key, start = following.group(1), end + following.end()
-        return levels
+        data = levels
     if not isinstance(data, dict):
         return {}
+    while isinstance(data.get("config"),dict):
+        data = {**data.pop("config"), **data}
     game = data.get("game")
     if isinstance(game, dict):
         data = {**game, **{key: value for key, value in data.items() if key != "game"}}
@@ -1070,10 +1085,9 @@ def unpack_levels(response, level, schema=None):
     levels = data.pop("levels", None)
     if isinstance(levels, list) and all(type(n) is int for n in levels):
         data["levels"] = levels
-    elif isinstance(levels, list) and all(isinstance(v, dict) and "tier" in v and "config" in v for v in levels):
-        data["levels"] = [v["tier"] for v in levels]
     elif isinstance(levels, list):
-        levels = {f"level{number}": entry for number, entry in enumerate(levels[:3], 1)}
+        levels = {f"level{entry.get('tier',entry.get('level',number))}": entry
+                  for number,entry in enumerate(levels,1) if isinstance(entry,dict)}
     if isinstance(levels, dict):
         for number in (1, 2, 3):
             key = f"level{number}"
@@ -1082,17 +1096,29 @@ def unpack_levels(response, level, schema=None):
                 data.setdefault(key, entry)
     if any(f"level{n}" in data for n in (1, 2, 3)):
         data.setdefault(f"level{level}", {})
+        # A tier may refer to IDs declared once on the campaign envelope.
+        identities = {}
+        for owner in (data, data.get("theme"), data.get("mechanics")):
+            if isinstance(owner, dict):
+                identities.update({k:owner[k] for k in ("classes","categories","cores","terminals") if k in owner})
         if schema is not None:
             normalize_aliases(data, schema)
         for number in (1, 2, 3):
             entry = data.get(f"level{number}")
             if not isinstance(entry, dict):
                 continue
+            while isinstance(entry.get("config"),dict):
+                entry = data[f"level{number}"] = {**entry.pop("config"), **entry}
             if schema is not None:
+                if not any(isinstance(owner, dict) and owner.keys() & {"classes","categories","cores","terminals"}
+                           for owner in (entry, entry.get("theme"), entry.get("mechanics"))):
+                    entry.update(copy.deepcopy(identities))
                 normalize_aliases(entry, schema)
             for key in ("theme", "mechanics", "environment", "titleScreen"):
                 if isinstance(data.get(key), dict):
                     entry[key] = merge(data[key], entry[key]) if isinstance(entry.get(key), dict) else copy.deepcopy(data[key])
+    elif schema is not None:
+        normalize_aliases(data, schema)
     return data
 
 
@@ -1153,6 +1179,7 @@ def generate(client, archetype, topic, theme, level, *, previous=None, root=ROOT
     recoverable = False
     fallback_for_schema = False
     repair = None
+    prior_patch = {}
     for attempt in range(1, 5):
         local = fallback_for_schema or attempt == 4
         if local and not (recoverable or fallback_for_schema):
@@ -1186,21 +1213,28 @@ def generate(client, archetype, topic, theme, level, *, previous=None, root=ROOT
                         bundle["_derived_task"] = request
                 if bundle is not None and instruction:
                     bundle["_cue_request"] = instruction
-            elif bundle is None or not previous:
+            elif bundle is None or not previous or repair:
                 messages = build_messages(source, archetype, topic, instruction or theme, level,
                                           revision or label_source, generate_sprites, prior_tier,
-                                          bundle=bundle is not None, revision=revision is not None, repair=repair)
+                                          bundle=bundle is not None and not repair, revision=revision is not None, repair=repair)
                 response = client.complete(messages, single_request=True) if bundle is not None else client.complete(messages)
                 if bundle is not None:
                     levels = unpack_levels(response, level, schema)
                     key = f"level{level}"
-                    bundle.update(levels if key in levels else {key:levels})
+                    if repair:
+                        correction = levels.get(key,levels)
+                        bundle[key] = merge(bundle.get(key,{}),correction)
+                    else:
+                        bundle.update(levels if key in levels else {key:levels})
             if not local and bundle is None:
                 config = unpack_levels(response, level, schema)
                 if f"level{level}" in config:
                     envelope = config
                     config = envelope[f"level{level}"]
                     lift_ui(config, ui_fields(envelope))
+                if isinstance(config, dict):
+                    config = merge(prior_patch, config)
+                    prior_patch = copy.deepcopy(config)
             elif not local:
                 key = f"level{level}"
                 entry = bundle.get(key)
@@ -1223,7 +1257,7 @@ def generate(client, archetype, topic, theme, level, *, previous=None, root=ROOT
                 if previous and bundle.get("_physics_revision"):
                     original = (revision_levels or {}).get(level)
                 base = copy.deepcopy(original or template)
-                if previous and (not isinstance(entry, dict) or attempt > 1):
+                if previous and not isinstance(entry, dict):
                     config = base
                 elif (isinstance(entry, dict) and entry and set(entry) <= {"theme","world_physics","tilemap","environment","titleScreen"}
                       and isinstance(entry.get("theme", {}), dict)):
@@ -1270,6 +1304,7 @@ def generate(client, archetype, topic, theme, level, *, previous=None, root=ROOT
                 baseline.pop("environment", None)
                 baseline.pop("titleScreen", None)
             config = normalize_level(config, baseline, level, schema)
+            repair_gameplay(config, level, exemplar)
             normalize_required_ui(config, exemplar, archetype)
             if not previous and not local and level != 1 and isinstance((bundle or {}).get("level1"),dict):
                 # Studio may open a campaign revision at L2 or L3. L1 still owns the supplied art.
@@ -1292,14 +1327,14 @@ def generate(client, archetype, topic, theme, level, *, previous=None, root=ROOT
                     if accepted != default_world(previous_config,prior_tier):
                         defaults = merge(defaults,accepted)
                 patch = config.get("world_physics", {}) if physics_patch is None else physics_patch
-                if previous_config and bundle is not None and (not isinstance(entry,dict) or attempt>1):
+                if previous_config and bundle is not None and (not isinstance(entry,dict) or local):
                     patch = {}
                     config.pop("tilemap",None)
                 config["world_physics"] = patch_world(defaults,merge(shared,patch))
                 world = config["world_physics"]
                 if isinstance(world,dict) and isinstance(world.get("obstacles"),list):
                     world["obstacles"] = world["obstacles"][:2]
-                if previous_config and bundle is not None and attempt == 3 and not patch:
+                if previous_config and bundle is not None and local and attempt == 3 and not patch:
                     # A shared obstacle may fit the anchor but intersect a sibling's own checkpoint.
                     config["world_physics"] = copy.deepcopy(previous_config["world_physics"])
             if previous_config and not retained_level and isinstance(config, dict) and isinstance(config.get("theme"), dict):
@@ -1346,9 +1381,9 @@ def generate(client, archetype, topic, theme, level, *, previous=None, root=ROOT
                         rows = tier_default(source,level)["tilemap"]
                 config["tilemap"] = clear_walking_lanes(rows,config["world_physics"])
             if error is None and "environment" not in config["theme"]:
-                error = "Supply the complete theme.environment for the requested setting."
+                error = "$.theme.environment: Supply the complete theme.environment for the requested setting."
             if error is None and "layout" not in config["theme"]["environment"]:
-                error = "Select theme.environment.layout from the architectural layouts in the schema."
+                error = "$.theme.environment.layout: Select theme.environment.layout from the architectural layouts in the schema."
             if error is None:
                 # Siblings can be generated in any order. Each starts with the authored
                 # colors and anchors, before this tier's station positions are applied.
@@ -1408,7 +1443,10 @@ def generate(client, archetype, topic, theme, level, *, previous=None, root=ROOT
                 break
             print(f"Level {level} validation failed", flush=True)
             category = "schema_validation_error"
-            fallback_for_schema = bundle is not None or level in (2, 3)
+            if archetype in ("Feature-Classifier","Signal-Sorter") and (bundle is not None or level > 1):
+                fallback_for_schema = attempt >= 2
+            else:
+                fallback_for_schema = bundle is not None or level in (2, 3)
         failures.append(category)
         print(f"Attempt {attempt}: {category}: {error}", file=sys.stderr)
         if local:

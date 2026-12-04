@@ -8,6 +8,24 @@ function displayTheme(config){
   }));
   return {...theme,featureLabels};
 }
+function classifierVocabulary(mechanics,theme){
+  const classes=theme.options.slice(0,2);
+  const features=mechanics.features.map(f=>{
+    const spec=f.role==='true'?theme.trueFeature:f.role==='spurious'?theme.spuriousFeatures?.[0]:null;
+    const keys=f.role==='true'?[mechanics.class_rule.class_a_value,mechanics.class_rule.class_b_value]:f.values;
+    const values=Object.fromEntries(keys.map((key,i)=>[key,spec?.values?.[i]||theme.featureLabels[key]||key]));
+    return {id:f.name,role:f.role,label:theme.featureLabels[f.name]||f.name,values};
+  });
+  const labels=features.map(f=>f.label.toLowerCase());
+  for(const [i,f] of features.entries()){
+    if(labels.indexOf(labels[i])!==labels.lastIndexOf(labels[i]))f.label+=' ('+f.role+')';
+  }
+  const causal=features.find(f=>f.role==='true'),shortcut=features.find(f=>f.role==='spurious');
+  const rule=mechanics.class_rule;
+  const summary='Check '+causal.label+'. '+causal.values[rule.class_a_value]+' identifies '+classes[0]+'. '+
+    causal.values[rule.class_b_value]+' identifies '+classes[1]+'. '+shortcut.label+' can mislead.';
+  return {classes,features,causal,shortcut,summary};
+}
 // Older saved levels describe their scenery and class identity inside theme.
 const sceneWorld = typeof module === 'undefined' ? ProceduralWorld : require('../../procedural_world');
 function classifierPresentation(config){
@@ -28,18 +46,21 @@ function classifierPresentation(config){
   const [,weather,particles,material,borderStyle,fontStyle,artStyle,badge]=match||
     [null,'dust','neon_glints','lab_tile','bolted_frame','pixel_arcade','industrial_steel','Research Division'];
   const tint=room.accent_color||theme.accent||'#8acbc8';
-  return {...config,theme,environment:{...env,
+  const vocabulary=classifierVocabulary(config.mechanics,theme);
+  return {...config,theme,vocabulary,environment:{...env,
     weather:{type:weather,intensity:.45,angle:12,tint,...env.weather},
     particles:{type:particles,density:.35,tint,...env.particles},
     platform:{material:typeof room.floor_style==='object'?room.floor_style:material,borderStyle,sceneryLayout:'balanced',deckFill:room.primary_color||palette.floor||'#27383d',
       gridLine:room.secondary_color||palette.stripe||'#405357',borderAccent:tint,
       bayLeftAccent:palette.team0||'#77d6cc',bayRightAccent:palette.team1||'#f2ab79',...env.platform}},
     titleScreen:{catchyTitle:theme.title||'Classification Lab',divisionBadge:badge.toUpperCase(),
-      tagline:theme.subtitle||theme.hint||'Find the reliable signal and train your classifier.',fontStyle,artStyle,...config.titleScreen}};
+      fontStyle,artStyle,...config.titleScreen,tagline:vocabulary.summary}};
 }
 function createRound(config) {
   const m=config.mechanics,t=displayTheme(config);
-  const pool = GameLogic.makePool(m), rows = [], labels=t.featureLabels;
+  const vocabulary=config.vocabulary||classifierVocabulary(m,t);
+  const {classes,features,causal,shortcut:shortcutCopy}=vocabulary;
+  const pool = GameLogic.makePool(m), rows = [];
   const shortcut=m.features.find(f=>f.role==='spurious'), core=m.class_rule.feature;
   const counts=[0,0], cases=m.curveballs.map(c=>c.item);
   // Older levels supply fewer curveballs. Complete the field set with valid cue combinations.
@@ -70,8 +91,9 @@ function createRound(config) {
   let weights=GameLogic.featureWeights(m.features,rows),verification=[];
   function prediction(item){
     const value=item[model.feature],side=Number(model.mapping[value]==='b');
-    return {side,name:t.options[side],confidence:model.confidence[value],cue:labels[value],
-      role:m.features.find(f=>f.name===model.feature).role,specimen:labels[item[core]]};
+    const feature=features.find(f=>f.id===model.feature);
+    return {side,name:classes[side],confidence:model.confidence[value],cue:feature.values[value],
+      role:feature.role,specimen:causal.values[item[core]]};
   }
   function beginTest(){
     verification=[];
@@ -79,7 +101,7 @@ function createRound(config) {
       const feature=m.features.find(f=>f.name===model.feature);
       const {passed:correct}=GameLogic.evaluateCase(m,model,item);
       const cue={true:'True Signal',spurious:'Spurious Cue',noise:'Noise'}[feature.role];
-      return {correct,text:'Model used '+cue+' ('+labels[item[feature.name]]+') → '+(correct?'ACCURATE':'MISCLASSIFIED'),
+      return {correct,text:'Model used '+cue+' ('+features.find(f=>f.id===feature.name).values[item[feature.name]]+') → '+(correct?'ACCURATE':'MISCLASSIFIED'),
         item};
     });
   }
@@ -91,7 +113,7 @@ function createRound(config) {
       const preview=auditAvailable?GameLogic.validatePruning(m,rows,verification,removed):auditResult;
       const success=auditResult?.success??state?.success;
       const stars=success?(auditResult?2:state.accuracy===100&&model.feature===core?3:1):0;
-      const weightRows=m.features.map((f,i)=>({key:f.name,name:labels[f.name],role:f.role,value:removed.has(f.name)?0:weights[i]}));
+      const weightRows=features.map((f,i)=>({key:f.id,name:f.label,role:f.role,value:removed.has(f.id)?0:weights[i]}));
       const weightsByCue=Object.create(null);
       for(const {key,name,value} of weightRows){
         for(const alias of [name,name.toLowerCase(),GameLogic.cueKey(name),GameLogic.cueKey(key)]){
@@ -101,19 +123,19 @@ function createRound(config) {
       // Internal IDs win if a custom display label happens to match another cue's ID.
       for(const {key,value} of weightRows)weightsByCue[key]=value;
       return {...state,weights:weightRows,weightsByCue,
-        prediction:state?prediction(item):null,verification:[...verification], auditAvailable,points,bonusPoints,success,learnedRule:model&&GameLogic.ruleFormula(model,t),
+        prediction:state?prediction(item):null,verification:[...verification], auditAvailable,points,bonusPoints,success,learnedRule:model&&GameLogic.ruleFormula(model,t,features.find(f=>f.id===model.feature)),
         projectedAccuracy:preview?.accuracy,auditResults:auditResult?.results,removed:[...removed],
         stars,
         phase:auditResult?(success?'Audit Win':'Audit failed'):ready?'Model ready':state?.phase||'Training',
         detail:auditResult?'Model Audit · '+auditResult.accuracy+'% accuracy':state?.detail,
         accuracy:auditResult?.accuracy??state?.accuracy??100*correctLabels/(rows.length||1),
-        bayCounts:counts.slice(),score:counts, teamNames:t.options, metric:'Spurious Reliance',value:spuriousReliance,spuriousReliance,note:auditResult?note:state?.note||note,
-        legend:['TRUE SIGNAL · '+labels[core],'TRAP · '+labels[shortcut.name]],
-        actors:[{slot:0,badge:0,label:t.options[0],station:true},{slot:2,badge:Number(item[core]===m.class_rule.class_b_value),aura:shortcut.values.indexOf(item[shortcut.name]),art:shortcut.values.indexOf(item[shortcut.name]),label:labels[item[core]]+' / '+labels[item[shortcut.name]]},{slot:1,badge:1,label:t.options[1],station:true}],
-        trace:[labels[core],labels[item[core]]],traits:Object.entries(item).map(([k,v])=>[labels[k],labels[v]]),
-        subject:Object.entries(item).map(([k,v])=>labels[k]+' · '+labels[v]).join(' / '),
-        checkpointLabel:"SCAN",names:t.options,actions:t.options,submit:state?.submit||'Finish training first', training:!test,
-        lanes:t.options,
+        bayCounts:counts.slice(),score:counts, teamNames:classes, metric:'Spurious Reliance',value:spuriousReliance,spuriousReliance,note:auditResult?note:state?.note||note,
+        legend:['TRUE SIGNAL · '+causal.label,'TRAP · '+shortcutCopy.label],
+        actors:[{slot:0,badge:0,label:classes[0],station:true},{slot:2,badge:Number(item[core]===m.class_rule.class_b_value),aura:shortcut.values.indexOf(item[shortcut.name]),art:shortcut.values.indexOf(item[shortcut.name]),label:causal.values[item[core]]+' / '+shortcutCopy.values[item[shortcut.name]]},{slot:1,badge:1,label:classes[1],station:true}],
+        trace:[causal.label,causal.values[item[core]]],traits:features.map(f=>[f.label,f.values[item[f.id]]]),
+        subject:features.map(f=>f.label+' · '+f.values[item[f.id]]).join(' / '),
+        checkpointLabel:"SCAN",names:classes,actions:classes,submit:state?.submit||'Finish training first', training:!test,
+        lanes:classes,
         target:test?'field-'+state.completed:rows.length};
     },
     act(n) {
@@ -148,9 +170,9 @@ function createRound(config) {
     validateAudit(){
       if(!this.view().auditAvailable||!removed.size)return;
       auditResult=GameLogic.validatePruning(m,rows,verification,removed);
-      note=removed.has(core)?'Removing '+labels[core]+' erased the reliable class signal.':
+      note=removed.has(core)?'Removing '+causal.label+' erased the reliable class signal.':
         auditResult.success?'Audit Win · Shortcut pruned.':'The retained rule still misses too many field cases.';
     }
   };
 }
-if(typeof module!=='undefined')module.exports={createRound};
+if(typeof module!=='undefined')module.exports={createRound,classifierPresentation};

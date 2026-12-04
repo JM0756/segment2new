@@ -1,6 +1,8 @@
 function createConduitBoard(buildWave,config,stage=1){
   const round=buildWave(Math.max(1,stage),config.mechanics.samples,config.mechanics.pace);
   const nodes=config.environment?.fixtures?.nodes||{};
+  const world=typeof module==='undefined'?ProceduralWorld:require('./procedural_world');
+  round.conduitPalette=world.conduitPalette(config.environment);
   round.fixtures={};
   const points=round.state.points;
   for(const id of Object.keys(points))if(nodes[id])round.fixtures[id]=nodes[id];
@@ -46,16 +48,23 @@ function packetPosition(track,t){
 const switchPresses=new WeakMap();
 function drawPipeline(ctx,round,w,h,theme,now,target){
   const {state:s,hop}=round,points=s.points;
-  const active=new Set();let node='emit';
-  while(s.exits[node]){const dest=round.next(node);active.add(node+'-'+dest);node=dest;}
+  const active=new Map();let node='emit',distance=0;
+  while(s.exits[node]){
+    const dest=round.next(node),track=conduitTrack(points,node,dest,w,h);
+    active.set(node+'-'+dest,distance);
+    for(let i=1;i<track.length;i++)distance+=Math.hypot(track[i][0]-track[i-1][0],track[i][1]-track[i-1][1]);
+    node=dest;
+  }
   const colors=[theme.lowColor,theme.highColor,'#f5baca'];
   for(const [from,dests] of Object.entries(s.exits)){
     if(!points[from]||!round.fixtures[from])continue;
     for(const to of dests){
       if(!round.fixtures[to])continue;
       const track=conduitTrack(points,from,to,w,h);
+      const edge=from+'-'+to;let offset=active.get(edge)||0;
       for(let i=1;i<track.length;i++){
-        ProceduralSprites.drawConduit(ctx,...track[i-1],...track[i],{accent:colors[0],now,active:active.has(from+'-'+to)});
+        ProceduralSprites.drawConduit(ctx,...track[i-1],...track[i],{palette:round.conduitPalette,offset,now,active:active.has(edge)});
+        offset+=Math.hypot(track[i][0]-track[i-1][0],track[i][1]-track[i-1][1]);
       }
     }
   }

@@ -104,3 +104,80 @@ test('conflicting authored positions preserve the order and clearance of adjacen
   assert.ok(INV[1]<A[1] && A[1]<sink[1]);
   assert.equal(INV[0],A[0]);assert.equal(A[1],B[1]);assert.equal(B[1],C[1]);
 });
+
+test('conduit channels contrast with the actual deck paint across luminance and hue',()=>{
+  const {conduitPalette}=require('../procedural_world');
+  function luminance(hex){
+    const linear=hex.slice(1).match(/../g).map(channel=>{
+      const s=parseInt(channel,16)/255;
+      return s<=.04045?s/12.92:((s+.055)/1.055)**2.4;
+    });
+    return linear.reduce((sum,n,i)=>sum+n*[.2126,.7152,.0722][i],0);
+  }
+  const colors=['#0c182f','#584134','#f6fbff','#777777','#7e7073'];
+  const active=colors.map(floor=>{
+    const {active}=conduitPalette({platform:{deckFill:'#222222',material:{primaryColor:floor}}});
+    const [dark,light]=[floor,active].map(luminance).sort((a,b)=>a-b);
+    assert.ok((light+.05)/(dark+.05)>=4.5, floor+' against '+active);
+    return active;
+  });
+  assert.notEqual(active[0],active[1]);
+  assert.notEqual(active[0],active[2]);
+});
+
+test('active flow advances toward the selected destination while idle slots hold still',()=>{
+  const {drawConduit}=require('../procedural_sprites');
+  const palette=require('../procedural_world').conduitPalette({platform:{deckFill:'#edf1f7'}});
+  function strokes(active,now,x,to,offset){
+    const lines=[];
+    const ctx={save(){},restore(){},beginPath(){},moveTo(x,y){this.a=[x,y];},lineTo(x,y){this.b=[x,y];},
+      stroke(){lines.push({color:this.strokeStyle,a:this.a,b:this.b,width:this.lineWidth});}};
+    drawConduit(ctx,x,0,to,0,{palette,active,now,offset});
+    assert.ok(lines.some(line=>line.width===8));
+    return lines.filter(line=>line.width===2 && line.color===(active?palette.flow:palette.slot));
+  }
+  for(const [from,to,sign] of [[0,120,1],[120,0,-1]]){
+    const start=strokes(true,100,from,to,0),later=strokes(true,200,from,to,0);
+    assert.ok(start.length>2 && start.every(line=>sign*(line.b[0]-line.a[0])>0));
+    assert.ok(sign*(later[0].b[0]-start[0].b[0])>0);
+    assert.deepEqual(strokes(false,100,from,to,0),strokes(false,200,from,to,0));
+  }
+  const whole=strokes(true,200,0,120,0).filter(line=>line.b[0]>60);
+  assert.deepEqual(strokes(true,200,60,120,60),whole);
+});
+
+test('switches light only the continuous emitter route to the chosen core or sink',()=>{
+  const {createConduitBoard,drawPipeline,conduitTrack}=require('../signal_board');
+  const nodes=require('../floor_plans.json').sorter.nodes;
+  const board=createConduitBoard(conduitWave,{mechanics:{samples:[0,1],pace:1},environment:{fixtures:{nodes}}},3);
+  const points=board.state.points,active=[];
+  const hardware=new Proxy({drawConduit(ctx,x,y,u,v,options){
+    if(options.active)active.push({from:[x,y],to:[u,v],offset:options.offset});
+  }},{get:(obj,key)=>obj[key]||(()=>({}))});
+  const previous=global.ProceduralSprites;
+  global.ProceduralSprites=hardware;
+  try{
+    for(const [a,branch,terminal] of [[0,0,'low'],[0,1,'sink'],[1,0,'high'],[2,0,'sink']]){
+      Object.assign(board.state.switches,{A:a,B:branch,C:branch});
+      active.length=0;
+      drawPipeline({},board,800,240,{},200);
+      const route=['emit','FLT','INV','A'];
+      if(a<2)route.push(a?'C':'B');
+      route.push(terminal);
+      let distance=0;
+      const expected=[];
+      for(let i=1;i<route.length;i++){
+        const track=conduitTrack(points,route[i-1],route[i],800,240);
+        for(let j=1;j<track.length;j++){
+          const from=track[j-1],to=track[j];
+          expected.push({from,to,offset:distance});
+          distance+=Math.hypot(to[0]-from[0],to[1]-from[1]);
+        }
+      }
+      assert.deepEqual(active.sort((a,b)=>a.offset-b.offset),expected);
+    }
+  }finally{
+    if(previous)global.ProceduralSprites=previous;
+    else delete global.ProceduralSprites;
+  }
+});

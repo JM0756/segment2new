@@ -28,7 +28,8 @@ const WorldEngine = (() => {
     const legacy={entry:[.5,.22],checkpoint:[.5,.5],leftTarget:[.24,.48],rightTarget:[.76,.48]};
     for(const [tile,key] of Object.entries(keys)){
       const p=structures[key],base=legacy[key],anchor=plan?.anchors?.[key]||base;
-      const placed=inside(p.x===base[0] && p.y===base[1]?{x:anchor[0],y:anchor[1]}:p);
+      const fixed=key!=='entry' && plan?.fixedPads?.[key];
+      const placed=fixed?{...p,x:fixed[0],y:fixed[1]}:inside(p.x===base[0] && p.y===base[1]?{x:anchor[0],y:anchor[1]}:p);
       anchors[tile]=[Math.floor(placed.x*width),Math.floor(placed.y*height)];
       structures[key]={...p,...placed};
     }

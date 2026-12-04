@@ -6,7 +6,7 @@ else:
 
 UI_KEYS = ("practice", "begin", "skip", "guide", "check", "again", "success", "failure", "hintLabel")
 
-PROMPT_VERSION = "fgp-v6"
+PROMPT_VERSION = "fgp-v7"
 SPRITE_STYLE = ("16-bit pixel art, crisp pixel edges, centered isolated sprite on a pure solid "
                 "#FFFFFF background, no floor, no shadow, no frame, no text.")
 # Counts correspond to independently adjustable inputs in each game's evaluator.
@@ -20,6 +20,16 @@ KNOBS = {
 }
 CLASSIFIER = {1: (2, (6, 6), (2/3, 1), 1), 2: (3, (8, 10), (.75, .9), 3),
          3: (3, (11, 12), (.5, .75), 4)}
+
+SKELETONS = {
+    "Feature-Classifier": {"theme":{"options":["A","B"]}, "mechanics":{
+        "features":[{"name":"cue","role":"true","values":["x","y"]},
+                    {"name":"trim","role":"spurious","values":["p","q"]}],
+        "class_rule":{"feature":"cue","class_a_value":"x","class_b_value":"y"},
+        "curveballs":[{"id":"case-1","item":{"cue":"x","trim":"q"},"expected_model_failure":True}]}},
+    "Signal-Sorter": {"theme":{"emitterLabel":"Source","coreALabel":"A","coreBLabel":"B","sinkLabel":"Ground"},
+                      "mechanics":{"samples":[0,1,0,1,0],"pace":1}},
+}
 
 
 def build_messages(source, archetype, topic, theme, level, previous, generate_sprites=False, prior_tier=1,
@@ -42,13 +52,16 @@ def build_messages(source, archetype, topic, theme, level, previous, generate_sp
         mode += " Apply just the requested changes to the current game."
     inputs = dict(archetype=archetype, level=level, topic=topic[:100], constraints=rules,
                   config_schema=prompt_schema(source))
+    if archetype in SKELETONS:
+        inputs["level_skeleton"] = SKELETONS[archetype]
     if previous:
         inputs["current_level"] = level if revision else prior_tier
         old = previous["theme"]
         inputs["current_game"] = {k:str(old[k])[:70] for k in
             ("title","options","classLabels","coreALabel","coreBLabel","hint") if k in old}
     if repair:
-        inputs["validation_error"] = str(repair)[:200]
+        # Schema validators may report several consequent errors. Repair the first one.
+        inputs["validation_error"] = str(repair).splitlines()[0]
     # Bound the actual UTF-8 content, including escaped text and arbitrary user input.
     # One byte per token is a conservative upper bound for byte-level gateway tokenizers.
     def messages(length):
@@ -62,11 +75,19 @@ def build_messages(source, archetype, topic, theme, level, previous, generate_sp
 
     if byte_size(min(3400, len(theme))) <= 3400 and len(theme) <= 3400:
         return messages(len(theme))
-    # Give long briefs priority over optional repair and identity context.
-    for optional in ("validation_error", "current_game", "topic"):
+    # Keep the repair diagnostic and the beginning and end of long briefs.
+    for optional in ("current_game", "topic"):
         if byte_size(0) <= 2850:
             break
         inputs.pop(optional, None)
+    if repair and byte_size(0) > 3200:
+        # A provider can echo an entire invalid object in its error. Keep the path
+        # and the diagnostic suffix while leaving room for the user's instructions.
+        message = inputs["validation_error"]
+        while byte_size(0) > 3200 and len(message) > 20:
+            keep = len(message) // 3
+            message = message[:keep] + "…" + message[-keep:]
+            inputs["validation_error"] = message
     low, high = 0, min(len(theme), 3400)
     while low < high:
         mid = (low + high + 1)//2

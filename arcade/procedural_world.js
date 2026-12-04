@@ -358,6 +358,33 @@ const ProceduralWorld = (() => {
       }
     }
   }
+  function conduitPalette(env={}){
+    const platform=env.platform||{},floor=platform.material?.primaryColor||platform.deckFill||palette(env).horizonSecondary;
+    function channels(hex){
+      const code=hex.slice(1);
+      const rgb=parseInt(code.length===3?code.replace(/./g,c=>c+c):code,16);
+      return [rgb>>16,(rgb>>8)&255,rgb&255];
+    }
+    function luminance(rgb){
+      const linear=rgb.map(channel=>{
+        const n=channel/255;
+        return n<=.04045?n/12.92:((n+.055)/1.055)**2.4;
+      });
+      return linear[0]*.2126+linear[1]*.7152+linear[2]*.0722;
+    }
+    const rgb=channels(floor),lum=luminance(rgb);
+    // Complement blue/green floors with amber and warm floors with cyan.
+    const cool=Math.max(rgb[1],rgb[2])>rgb[0];
+    const bright=cool?'#ffdc81':'#84fff4',deep=cool?'#3b2005':'#003142';
+    const contrast=color=>{
+      const other=luminance(channels(color));
+      return (Math.max(lum,other)+.05)/(Math.min(lum,other)+.05);
+    };
+    const active=[bright,deep,'#ffffff','#000000'].find(color=>contrast(color)>=4.5);
+    const darkTrack=luminance(channels(active))<.25;
+    return {active,flow:darkTrack?bright:'#263443',rim:lum<.18?'#82919a':'#28343b',
+      inactive:lum<.18?'#88959e':'#43515a',slot:lum<.18?'#36434c':'#aab6bb',glow:bright};
+  }
   function deckLayer(ctx,w,h,env,p){
     const b=geometry(w,h,env),{x,y,width,height,cut}=b,platform=env.platform||{},mat=platform.material||{};
     const fill=mat.primaryColor||platform.deckFill||p.horizonSecondary;
@@ -425,6 +452,6 @@ const ProceduralWorld = (() => {
       ctx.drawImage(sky,0,0);atmosphere(ctx,w,h,env,p,ms);ctx.drawImage(deck,0,0);ctx.restore();
     }};
   }
-  return {environment,patternFor,stationPoint,playPlane,dioramaPlane,getDeckBounds,createRenderer};
+  return {environment,conduitPalette,patternFor,stationPoint,playPlane,dioramaPlane,getDeckBounds,createRenderer};
 })();
 if(typeof module!=='undefined')module.exports=ProceduralWorld;

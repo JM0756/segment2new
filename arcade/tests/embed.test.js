@@ -52,6 +52,8 @@ for(const dir of fs.readdirSync(base).filter(name=>fs.existsSync(base+'/'+name+'
         config.theme.backgroundImage='assets/scene.png';
         if(dir==='Feature-Classifier'){
           config.environment={platform:{material:'wood_deck',borderStyle:'wood_trim',sceneryLayout:'panoramic',deckFill:'#345634',gridLine:'#284925',borderAccent:'#71a66c',bayLeftAccent:'#81ab64',bayRightAccent:'#bc8643'},weather:{type:'dust',intensity:.4,angle:12,tint:'#bb9966'},particles:{type:'sun_rays',density:.3,tint:'#ffcc77'}};
+          config.world_physics.structures.leftTarget.x=.42;
+          config.world_physics.structures.rightTarget.x=.58;
           config.titleScreen={catchyTitle:'Orchard Watch',divisionBadge:'FIELD UNIT',tagline:'Trace the reliable stem.',fontStyle:'storybook_bold',artStyle:'botanical_parchment'};
           Object.assign(config.theme,{title:'Orchard',class0:{name:'Apple'},class1:{name:'Pear'},
             trueFeature:{name:'Stem',values:['Forked','Single']},spuriousFeatures:[{name:'Paint',values:['Ochre','Indigo']}]});
@@ -120,11 +122,14 @@ for(const dir of fs.readdirSync(base).filter(name=>fs.existsSync(base+'/'+name+'
         frame(performance.now());
       }
       assert.equal(arena.width,1120);assert.equal(arena.height,490);
-      if(dir==='Feature-Classifier' && configPath==='default.json'){
+      if(dir==='Feature-Classifier'){
         for(const [width,height,scale] of [[800,450,450/620],[1920,1080,1.25],[390,740,.68]]){
           arena.clientWidth=width;arena.clientHeight=height;frame(performance.now());
           const layout=vm.runInContext('layout',context);
           assert.equal(layout.uiScale,scale);
+          const pads=vm.runInContext('[world.structures.leftTarget,world.structures.checkpoint,world.structures.rightTarget]',context);
+          assert.deepEqual(Array.from(pads,p=>[p.x,p.y]),[plan.anchors.leftTarget,plan.anchors.checkpoint,plan.anchors.rightTarget]);
+          assert.ok(pads[1].x-pads[0].x>=.35 && pads[2].x-pads[1].x>=.35);
           assert.equal(vm.runInContext('Math.round((mapWidth()+2*deck.x)*layout.uiScale)',context),width);
           assert.equal(vm.runInContext('worldWidth*layout.uiScale',context),width);
           assert.equal(arena.width,width*2); // DPR changes resolution independently of layout.
@@ -242,7 +247,12 @@ for(const dir of fs.readdirSync(base).filter(name=>fs.existsSync(base+'/'+name+'
       clickLeader(0);
       assert.match(instruction(),/Part 2 · 4\/6/);
       if(dir==='Feature-Classifier'&&configPath!== 'default.json'){
-        for(const word of ['Apple','Pear','Forked','Single','Stem','Paint'])assert.ok(instruction().includes(word));
+        const summary=read('config.titleScreen.tagline');
+        assert.ok(instruction().includes(summary));
+        for(const word of ['Apple','Pear','Forked','Single','Stem','Paint'])assert.ok(summary.includes(word));
+        assert.deepEqual(Array.from(read('signs()'),s=>s.label),['Apple','Pear']);
+        assert.ok(drawings.has('01 · Apple') && drawings.has('02 · Pear'));
+        assert.deepEqual(Array.from(read('view.traits'),r=>r[0]).sort(),['Paint','Stem']);
       }
       elements.get('continue').onclick();assert.match(instruction(),/5\/6/);
       elements.get('continue').onclick();assert.match(instruction(),/6\/6/);

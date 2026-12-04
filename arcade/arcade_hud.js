@@ -33,7 +33,7 @@ function takeControl(){
 }
 function signs(){
   if(!floorPlan.choice || config.environment.fixtures.choice!==floorPlan.choice)return [];
-  const choices=guideStep>=0?practiceActors.slice(0,2).map(a=>a.label):view.stationLabels||view.actions;
+  const choices=config.vocabulary?.classes||(guideStep>=0?practiceActors.slice(0,2).map(a=>a.label):view.stationLabels||view.actions);
   return choices.map((label,index)=>{
     const z=ArcadeWorld.zone(world,index%2);
     const pos=ProceduralWorld.stationPoint(config.environment.layoutStyle,world,choices.length,index);
@@ -45,7 +45,7 @@ function inspectHere(){
   if(guideStep>=0)guideInput('inspect');
   else {
     if(round.inspect)action(()=>round.inspect(),true);
-    $('detail').textContent=[view.subject,view.detail,...(view.legend||[]),...(view.sources||[])].filter(Boolean).join(' · ');
+    if(!escortMode)$('detail').textContent=[view.subject,view.detail,...(view.legend||[]),...(view.sources||[])].filter(Boolean).join(' · ');
   }
 }
 function legacyInteract(space=false){
@@ -154,7 +154,7 @@ function pauseGame(){
   held.clear();pausedAt=performance.now();
   const title=document.createElement('h2'),tip=document.createElement('p');
   title.textContent=config.theme.title+' · Stage '+(tier||1);
-  tip.textContent=streamMode?lines.at(-1):config.theme.hint;
+  tip.textContent=streamMode?lines.at(-1):config.vocabulary?.summary||config.theme.hint;
   const sfx=button('SFX: '+(soundEnabled?'ON':'OFF'),async()=>{await toggleSfx();sfx.textContent='SFX: '+(soundEnabled?'ON':'OFF');});
   const song=button('MUSIC: '+(music?'ON':'OFF'),async()=>{await toggleMusic();song.textContent='MUSIC: '+(music?'ON':'OFF');});
   sfx.disabled=song.disabled=!(window.AudioContext||window.webkitAudioContext);
@@ -458,7 +458,7 @@ function consoleReadout(guided){
   }
   let traits=(!guided && flight?.traits)||view.traits||[];
   if(guided && m.class_rule){
-    traits=m.features.map(f=>[t.featureLabels[f.name],f.values.map(v=>t.featureLabels[v]).join(' / ')]);
+    traits=config.vocabulary.features.map(f=>[f.label,Object.values(f.values).join(' / ')]);
   }else if(!traits.length){
     traits=(view.actors||[]).filter(a=>!a.station && a.label!==view.subject).map(a=>['Item',a.label]);
     const active=view.actors?.find(actor=>!actor.station);
@@ -829,7 +829,7 @@ async function start(data,path){
   const board=streamMode?createRound(data,tier):null;
   const hardware=board?Object.keys(board.fixtures).map(id=>board.state.points[id]):[];
   world=WorldEngine.project(data.tilemap||WorldEngine.legacyMap(physical,tier),physical,legacyScenery,
-    tier,streamMode&&tier>=2?2:undefined,{...composition,hardware,anchors:data.environment.anchors||composition.anchors});
+    tier,streamMode&&tier>=2?2:undefined,{...composition,hardware,fixedPads:escortMode?floorPlan.anchors:null,anchors:data.environment.anchors||composition.anchors});
   world.scenery=WorldEngine.placeScenery(props,world,hardware);
   pilot=(escortMode||streamMode||data.archetype==='threshold')?WorldEngine.controller(world,undefined,data.archetype):null;
   held.clear();track=[];frameTime=gameNow();entryPaths.clear();

@@ -138,3 +138,19 @@ test('a shortcut that verifies three of four field cases earns one star',()=>{
   assert.equal(round.view().accuracy,75);
   assert.equal(round.view().stars,1);
 });
+
+test('shared value IDs retain their feature-specific meanings in each classifier column',()=>{
+  const {classifierPresentation}=require('../Feature-Classifier/source/game');
+  const original=structuredClone(config);
+  const [shortcut,core]=original.mechanics.features;
+  shortcut.values=[...core.values];
+  original.theme.trueFeature={name:'Seal',values:['Deep Cut','Light Cut']};
+  original.theme.spuriousFeatures=[{name:'Seal',values:['Gold Foil','Silver Foil']}];
+  const ready=classifierPresentation(original),view=createRound(ready).view();
+  const columns=new Map(view.traits);
+  assert.equal(columns.size,2);
+  assert.ok(['Deep Cut','Light Cut'].includes(columns.get('Seal (true)')));
+  assert.ok(['Gold Foil','Silver Foil'].includes(columns.get('Seal (spurious)')));
+  assert.match(ready.titleScreen.tagline,/Seal \(true\)/);
+  assert.match(ready.titleScreen.tagline,/Seal \(spurious\)/);
+});

@@ -159,17 +159,23 @@ const ProceduralSprites = (() => {
   function segment(c,x,y,u,v,color,width){
     c.strokeStyle=color;c.lineWidth=width;c.beginPath();c.moveTo(snap(x),snap(y));c.lineTo(snap(u),snap(v));c.stroke();
   }
-  function drawConduit(c,x,y,u,v,{accent=teal,now=0,active=true}={}){
+  function drawConduit(c,x,y,u,v,{now=0,active=true,offset=0,accent=teal,
+      palette:p={active:accent,flow:light,rim:steel,inactive:edge,slot:dark,glow:accent}}={}){
+    const length=Math.hypot(u-x,v-y);
+    if(!length)return;
+    const dx=(u-x)/length,dy=(v-y)/length;
     c.save();c.imageSmoothingEnabled=false;
-    segment(c,x,y+1,u,v+1,ink,7);segment(c,x,y,u,v,active?steel:edge,4);
-    if(active){
-      segment(c,x,y,u,v,accent,2);
-      const count=Math.max(1,Math.ceil(Math.hypot(u-x,v-y)/30));
-      for(let i=0;i<count;i++){
-        const t=(i/count+now*.00032)%1;
-        const tip=Math.min(1,t+1/(4*count));
-        segment(c,x+(u-x)*t,y+(v-y)*t,x+(u-x)*tip,y+(v-y)*tip,light,2);
-      }
+    if(active){c.globalAlpha=.26;segment(c,x,y,u,v,p.glow,12);c.globalAlpha=1;}
+    segment(c,x,y,u,v,p.rim,8);segment(c,x,y,u,v,ink,6);
+    segment(c,x,y,u,v,active?p.active:p.inactive,active?4:3);
+    const step=active?24:14,phase=active?now*.045:0;
+    for(let d=((phase-offset)%step+step)%step;d<length;d+=step){
+      const tipX=x+dx*d,tipY=y+dy*d,back=Math.min(4,d);
+      if(active){
+        for(const side of [-1,1]){
+          segment(c,tipX-dx*back-side*dy*2,tipY-dy*back+side*dx*2,tipX,tipY,p.flow,2);
+        }
+      }else segment(c,tipX-dy,tipY+dx,tipX+dy,tipY-dx,p.slot,2);
     }
     c.restore();
   }

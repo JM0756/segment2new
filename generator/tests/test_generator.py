@@ -1578,7 +1578,12 @@ def test_invalid_upper_tiers_use_local_progression_and_finish_bundle(tmp_path, g
         assert cfg["theme"]["title"] == "Amber Watch"
         assert cli.validate(ARCADE/game/"source", game, cfg, tier) is None
         assert cfg["mechanics"] != json.loads(first.read_text())["mechanics"]
-    client.complete.assert_called_once()
+    if game in ("Feature-Classifier", "Signal-Sorter"):
+        repairs = [json.loads(call.args[0][1]["content"]) for call in client.complete.call_args_list[1:]]
+        assert [p["level"] for p in repairs] == [2, 3]
+        assert all("$.archetype" in p["validation_error"] for p in repairs)
+    else:
+        client.complete.assert_called_once()
 
 
 @pytest.mark.parametrize("tier", [2, 3])
@@ -1695,3 +1700,96 @@ def test_level_one_art_wins_conflicting_tier_patches_even_when_revision_opens_at
         assert env["entities"][0]["silhouette"] == "branched"
     assert len({json.dumps(c["mechanics"]) for c in configs}) == 3
     client.complete.assert_called_once()
+
+
+@pytest.mark.parametrize("game", ["Feature-Classifier", "Signal-Sorter"])
+@pytest.mark.parametrize("revise", [False, True])
+def test_compact_gateway_tiers_keep_custom_gameplay(tmp_path, game, revise):
+    client = Mock(model="mock-gateway")
+    levels = []
+    for tier in range(1, 4):
+        if game == "Feature-Classifier":
+            patch = {
+                "categories": {"watch": "Undercover Informant", "post": "Syndicate Courier"},
+                "signals": [{"id": "seal", "label": "Seal Mark", "role": "causal", "values": ["wax", "foil"]},
+                            {"id": "coat", "role": "shortcut", "values": ["silk", "linen"]}],
+                "fieldTest": {"cases": [{"target": "post", "id": "arrival", "cues": {"coat": "silk"}}] * (5 if tier == 1 else 2)},
+            }
+        else:
+            patch = {"terminals": {"sink": "Void Drain", "coreB": "Surface Buoy", "coreA": "Submersible Bay"},
+                     "waves": [{"packets": [{"target": "coreB"}, {"terminal": "coreA"}] * (5 if tier == 1 else 1)}]}
+        levels.append({"tier": tier, "config": {**patch, "extraJunk": 42}})
+    client.complete.return_value = "```json\n" + json.dumps({"config": {"levels": levels}}) + "\n```"
+    opts = dict(root=tmp_path, log=tmp_path / "log", bundle={}, raise_on_failure=True)
+    anchor = None
+    for tier in range(1, 4):
+        revision = default(game) if revise and tier == 1 else None
+        path = generate(client, game, "Evidence", "Field office", tier, previous=anchor, revision=revision, **opts)
+        anchor = anchor or path
+        cfg = json.loads(path.read_text())
+        assert json.loads(opts["log"].read_text().splitlines()[-1])["first_pass_success"]
+        assert "extraJunk" not in cfg and cli.validate(ARCADE/game/"source", game, cfg, tier) is None
+        m, t = cfg["mechanics"], cfg["theme"]
+        if game == "Feature-Classifier":
+            assert t["options"] == ["Undercover Informant", "Syndicate Courier"]
+            assert m["class_rule"]["feature"] == "seal"
+            assert len(m["curveballs"]) == [1, 3, 4][tier - 1]
+            assert len({c["id"] for c in m["curveballs"]}) == len(m["curveballs"])
+            first = m["curveballs"][0]
+            assert first["id"] == "arrival" and first["item"]["seal"] == "foil" and first["item"]["coat"] == "silk"
+        else:
+            assert [t[k] for k in ("coreALabel", "coreBLabel", "sinkLabel")] == ["Submersible Bay", "Surface Buoy", "Void Drain"]
+            assert m["samples"][:2] == [1, 0] and len(m["samples"]) == [5, 7, 9][tier - 1]
+    client.complete.assert_called_once()
+    body = json.loads(client.complete.call_args.args[0][1]["content"])
+    assert len(json.dumps(body["level_skeleton"], separators=(",", ":")).encode()) < 400
+
+
+def test_gateway_corrects_only_the_invalid_tier(tmp_path):
+    client = Mock(model="mock-gateway")
+    client.complete.side_effect = [
+        json.dumps({"level1": {"terminals": ["Quartz Dock", "Amber Dock"]},
+                    "level2": {"archetype": "wrong", "packets": [1, 0, 1]},
+                    "level3": {"packets": [0, 0, 1]}}),
+        json.dumps({"config": {"archetype": "sorter"}}),
+    ]
+    opts = dict(root=tmp_path, log=tmp_path/"log", bundle={}, raise_on_failure=True)
+    anchor = None
+    for tier in range(1, 4):
+        path = generate(client, "Signal-Sorter", "Waves", "Field research", tier, previous=anchor, **opts)
+        anchor = anchor or path
+        cfg = json.loads(path.read_text())
+        assert cfg["theme"]["coreALabel"] == "Quartz Dock"
+        if tier > 1:
+            assert cfg["mechanics"]["samples"][:3] == ([1, 0, 1] if tier == 2 else [0, 0, 1])
+        assert "fallback_reason" not in json.loads(path.with_suffix(".meta.json").read_text())
+    assert client.complete.call_count == 2
+    retry = json.loads(client.complete.call_args.args[0][1]["content"])
+    assert retry["level"] == 2 and "$.archetype: 'sorter' was expected" in retry["validation_error"]
+
+
+@pytest.mark.parametrize("game,request_text,names", [
+    ("Feature-Classifier", 'Setting: "Rainy 1920s Art". Class A is "Undercover Informant". Class B is "Syndicate Courier".',
+     ["Undercover Informant", "Syndicate Courier"]),
+    ("Signal-Sorter", 'Setting: "Deep Ocean B". Route low packets to "Submersible Bay" and high packets to "Surface Buoy".',
+     ["Submersible Bay", "Surface Buoy"]),
+])
+def test_offline_slot_names_override_quoted_setting(game, request_text, names):
+    cfg = default(game)
+    cli.apply_local_prompt(cfg, request_text, None, "", 1)
+    actual = cfg["theme"]["options"] if game == "Feature-Classifier" else [cfg["theme"][k] for k in ("coreALabel", "coreBLabel")]
+    assert actual == names
+
+
+def test_campaign_ids_and_specimen_cues_supply_missing_feature_values(tmp_path):
+    payload = {"classes": [{"id":"north","name":"North Gate"}, {"id":"south","name":"South Gate"}],
+               "level1": {"config": {"signals":[{"id":"seal", "name":"Ticket Seal", "role":"causal"},
+                                                {"name":"trim", "role":"shortcut","values":["red","blue"]}],
+                                     "specimens":[{"classId":"south", "cues":{"seal":"foil", "trim":"blue"}},
+                                                  {"classId":"north", "cues":{"seal":"wax", "trim":"red"}}]}}}
+    path, record, _ = run(tmp_path, [json.dumps(payload)])
+    assert record["first_pass_success"]
+    cfg = json.loads(path.read_text())
+    assert cfg["mechanics"]["class_rule"] == {"feature":"seal","class_a_value":"wax","class_b_value":"foil"}
+    assert cfg["mechanics"]["curveballs"][0]["item"] == {"seal":"foil","trim":"blue"}
+    assert cfg["theme"]["featureLabels"]["seal"] == "Ticket Seal"

@@ -70,10 +70,10 @@ const shuffleDeck=typeof module==='undefined'?shuffled:require('../../shuffle.js
     candidates.sort((a,b) => b.accuracy - a.accuracy || a.priority - b.priority);
     return candidates[0];
   }
-  function ruleFormula(model, theme){
+  function ruleFormula(model, theme, feature){
     const labels=theme.featureLabels;
     const terms=Object.entries(model.mapping).map(([value,side])=>
-      (side==='a'?'+1':'−1')+' × ['+labels[model.feature]+' = '+labels[value]+']');
+      (side==='a'?'+1':'−1')+' × ['+(feature?.label||labels[model.feature])+' = '+(feature?.values[value]||labels[value])+']');
     return 'score = '+terms.join(' ')+' · score > 0 → '+theme.options[0]+'; otherwise → '+theme.options[1];
   }
   function evaluateCase(cfg, model, item) {

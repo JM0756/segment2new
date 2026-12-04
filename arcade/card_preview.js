@@ -11,6 +11,7 @@ function cardPreview(canvas,data,plan,tier){
     const legacy={entry:[.5,.22],checkpoint:[.5,.5],leftTarget:[.24,.48],rightTarget:[.76,.48]}[key];
     if(legacy && (p.x!==legacy[0]||p.y!==legacy[1]))anchors[key]=[p.x,p.y];
   }
+  if(roles.choice==='class-bay')for(const key of ['leftTarget','checkpoint','rightTarget'])anchors[key]=plan.anchors[key];
   const renderer=ProceduralWorld.createRenderer(canvas.width,canvas.height,env);
   const plane=ProceduralWorld.dioramaPlane(renderer.bounds),accent=env.platform.borderAccent;
   let board;

@@ -12,6 +12,9 @@ def stage_environment(config, plan, level):
     env = config["environment"]
     anchors = env.setdefault("anchors", {})
     for i, (role, (x, y)) in enumerate(plan["anchors"].items()):
+        if config["archetype"] == "classifier" and role != "entry":
+            anchors[role] = [x,y]
+            continue
         if role in anchors:
             continue
         # Stagger the approaches in stage two and reverse their depth in stage three.

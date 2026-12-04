@@ -1,12 +1,13 @@
 // The walkthrough uses two practice actors, leaving the scored round untouched.
 const ArcadeNarrator = {
-  actors({archetype,theme,mechanics}){
-    const names=theme.options||Object.values(theme.classLabels||{});
+  actors({archetype,theme,mechanics,vocabulary}){
+    const names=vocabulary?.classes||theme.options||Object.values(theme.classLabels||{});
     return names.slice(0,2).map((name,slot)=>{
       let label=name;
       if(archetype==='classifier'){
         const rule=mechanics.class_rule;
-        label+=' · '+theme.featureLabels[slot?rule.class_b_value:rule.class_a_value];
+        const value=slot?rule.class_b_value:rule.class_a_value;
+        label+=' · '+(vocabulary?.causal.values[value]||theme.featureLabels[value]);
       }
       return {slot,label,badge:archetype==='classifier'?slot:undefined,aura:archetype==='classifier'?1-slot:undefined,sample:archetype==='sorter'?slot:undefined};
     });
@@ -34,7 +35,7 @@ const ArcadeNarrator = {
       case 'reward':why=['Try the first weights and compare route scores.','Try the second weights. The robot follows the largest reward.'];break;
       default:why=['Inspect the first source. Rank it by how well it answers the question.','Compare the second source. A matching word alone does not make it relevant.'];
     }
-    const classifier=config.archetype==='classifier',sorter=config.archetype==='sorter';
+    const classifier=config.archetype==='classifier';
     if(!classifier)return [
       'Part 1 · 1/6 · Move around '+t.title+' with WASD, arrows or a floor click.',
       'Part 1 · 2/6 · Press E near the center to inspect. '+why[0],
@@ -43,14 +44,14 @@ const ArcadeNarrator = {
       'Part 2 · 5/6 · '+why[1],
       'Part 2 · 6/6 · '+t.hint+' Use Space to evaluate your work.'
     ];
-    const inspect=classifier?why[0]+' '+why[1]:why[0];
+    const inspect=config.vocabulary?.summary||why.join(' ');
     return [
       'Part 1 · 1/6 · Move. In '+t.title+', use WASD or the arrow keys to walk around props. You can also click the floor. Try a few steps.',
       'Part 1 · 2/6 · Inspect. Approach the specimen at the center, then press E or Space to inspect and tether it. Press E again for a deep scan. '+inspect,
       'Part 1 · 3/6 · Classify. Escort the tethered specimen to a bay and press E or Space to deliver it. Clicking a leader walks you there. Practice now. After training, Space starts the Field Test.',
-      'Part 2 · 4/6 · Signals and shortcuts. '+(classifier?inspect:why.join(' '))+' A classifier learns from your decisions. An outfit or a patch of static can predict a class in training by coincidence.',
-      'Part 2 · 5/6 · Counter-examples. Look for a familiar identity with an unusual surface cue. Correctly labeling these exceptions helps the model generalize as Levels 2 and 3 change the environment.',
-      'Part 2 · 6/6 · Test the model. '+(classifier?'Watch the live feature weights as you label counter-examples. Press Space once to launch all four field cases. ':sorter?'Compare field accuracy with your training decisions. ':'Compare your decisions with the field results. In Feature-Classifier, watch the Spurious Reliance bar. ')+'If a shortcut causes a failed Field Test, Model Audit lets you prune the misleading cue and retry for two stars. Removing the true signal loses the audit.'
+      'Part 2 · 4/6 · Signals and shortcuts. '+inspect+' A classifier learns from your decisions. A shortcut can predict a class in training by coincidence.',
+      'Part 2 · 5/6 · Counter-examples. Look for a familiar identity with an unusual surface cue. Correctly labeling these exceptions helps the model generalize when the shortcut changes.',
+      'Part 2 · 6/6 · Test the model. Watch the live feature weights as you label counter-examples. Press Space once to launch all four field cases. If a shortcut causes a failed Field Test, Model Audit lets you prune the misleading cue and retry for two stars. Removing the true signal loses the audit.'
     ];
   },
   next(step,input){
